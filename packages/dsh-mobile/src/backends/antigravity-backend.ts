@@ -1,17 +1,22 @@
 /**
- * Antigravity CLI 后端适配器（基于通用 ACP 引擎驱动 `agy acp` / `agy_acp_server`）：
+ * Antigravity CLI 后端适配器（基于通用 ACP 引擎驱动 `agy acp` + 可选 `agent-mobile-bridge` 增强插件）：
  * - 按官方白名单顺序探测 `agy` -> `antigravity` -> `agy_acp_server` -> `antigravity-acp`；
  * - 通过 ACP stdio 协议完成会话新建、历史重放、流式增量输出、权限审批与模型切换；
- * - 无私有磁盘结构强依赖，完全遵循 ACP v1 规范。
+ * - 当配套 `agent-mobile-bridge` 插件就绪时，接入毫秒级 Hook 同步、远程工具审批与 `ConversationService`
+ *   重命名/归档/置顶/删除会话（并内置本地 `.pbtxt` 兜底，桌面未启动时同样可用）。
  */
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import type { BridgeBus, BridgeHookEvent } from '../bridge/bridge-bus.ts'
 import { cloneTaskSteps } from '../task-steps.ts'
 import { AcpSessionBackend, type AcpCliSpec } from './acp-backend.ts'
 import {
   clearAntigravityAborted,
+  deleteAntigravityLocalArtifacts,
+  invalidateAntigravitySessionIndex,
   markAntigravityAborted,
+  mutateAntigravityPbtxtAnnotation,
   probeAntigravityDiskActivity,
   readAntigravitySessionIndex,
   readAntigravityTranscript,
@@ -19,10 +24,12 @@ import {
 import { killProcessTree, resolveCliCommand, spawnCli } from './process-util.ts'
 import {
   formatSessionId,
+  type BackendAskState,
   type BackendCapabilities,
   type BackendImageInput,
   type BackendMessagesResult,
   type BackendModelOption,
+  type BackendPendingAsk,
   type BackendSessionRow,
 } from './types.ts'
 
@@ -40,14 +47,81 @@ export const ANTIGRAVITY_CAPABILITIES: BackendCapabilities = {
   goalMode: false,
   compact: false,
   fork: false,
-  archivePin: false,
+  archivePin: true,
   webConsole: false,
+  renameSession: true,
+  deleteSession: true,
 }
 
 export class AntigravityBackend extends AcpSessionBackend {
   readonly id = 'antigravity' as const
   readonly label = 'Antigravity'
+  readonly kind = 'builtin' as const
   readonly capabilities = ANTIGRAVITY_CAPABILITIES
+
+  private bridgeBus: BridgeBus | null = null
+  private readonly createdRawIds = new Set<string>()
+  private readonly deletedRawIds = new Set<string>()
+
+  attachBridgeBus(bus: BridgeBus): void {
+    this.bridgeBus = bus
+  }
+
+  handleBridgeHookEvent(ev: BridgeHookEvent): void {
+    if (ev.backend !== 'antigravity' || !ev.rawId) return
+    const cache = this.getOrCreateCache(ev.rawId, ev.cwd)
+    if (ev.model) cache.model = ev.model
+    cache.updatedAt = Date.now()
+
+    if (ev.event === 'Stop') {
+      cache.running = false
+      this.emit(ev.rawId, { type: 'done', running: false })
+      this.triggerNotify(ev.rawId, 'done', ev.terminationReason === 'ERROR' ? 'error' : 'completed')
+      return
+    }
+
+    if (ev.event === 'PreToolUse' && ev.toolName) {
+      this.emit(ev.rawId, {
+        type: 'tool',
+        toolId: ev.toolId,
+        toolName: ev.toolName,
+        toolInput: ev.toolInput,
+        toolStatus: 'running',
+        running: true,
+      })
+      return
+    }
+
+    if (ev.event === 'PostToolUse' && ev.toolName) {
+      this.emit(ev.rawId, {
+        type: 'tool',
+        toolId: ev.toolId,
+        toolName: ev.toolName,
+        toolStatus: ev.error ? 'error' : 'done',
+        running: true,
+      })
+      return
+    }
+
+    this.emit(ev.rawId, { type: 'status', running: true })
+  }
+
+  handleBridgeApprovalChanged(rawId: string, ask: BackendPendingAsk | null): void {
+    this.emit(rawId, { type: 'ask', asking: ask !== null, ask })
+    if (ask !== null) {
+      this.triggerNotify(rawId, 'asking')
+    }
+  }
+
+  private triggerNotify(rawId: string, kind: 'done' | 'asking', status?: string): void {
+    const title = this.sessions.get(rawId)?.title || this.defaultSessionTitle(false)
+    const hook = (this as unknown as { notifyHook?: ((e: { sessionId: string; title: string; kind: 'done' | 'asking'; status?: string }) => void) | null }).notifyHook
+    try {
+      hook?.({ sessionId: formatSessionId(this.id, rawId), title, kind, status })
+    } catch {
+      // isolate notify errors
+    }
+  }
 
   protected autoApprovePermissions(): boolean {
     return true
@@ -57,16 +131,29 @@ export class AntigravityBackend extends AcpSessionBackend {
     return true
   }
 
-  private readonly createdRawIds = new Set<string>()
-
   override isRunning(rawId: string): boolean {
     if (super.isRunning(rawId)) return true
+    if (this.bridgeBus?.isSessionRunningViaBridge('antigravity', rawId)) return true
     return probeAntigravityDiskActivity(rawId).running
+  }
+
+  override getAsk(rawId: string): BackendAskState {
+    const bridgeAsk = this.bridgeBus?.getPendingApproval('antigravity', rawId) ?? null
+    if (bridgeAsk) return { pending: bridgeAsk }
+    return super.getAsk(rawId)
+  }
+
+  override async answerAsk(rawId: string, askId: string, answers: Record<string, string>): Promise<boolean> {
+    if (this.bridgeBus?.answerPendingApproval('antigravity', rawId, askId, answers)) {
+      return true
+    }
+    return await super.answerAsk(rawId, askId, answers)
   }
 
   override async createSession(cwd: string, opts?: { title?: string; model?: string }): Promise<BackendSessionRow> {
     const row = await super.createSession(cwd, opts)
     this.createdRawIds.add(row.rawId)
+    this.deletedRawIds.delete(row.rawId)
     return row
   }
 
@@ -76,12 +163,64 @@ export class AntigravityBackend extends AcpSessionBackend {
     opts?: { images?: BackendImageInput[]; model?: string; cwd?: string },
   ): Promise<{ ok: boolean; runId?: string; status?: string }> {
     clearAntigravityAborted(rawId)
+    this.deletedRawIds.delete(rawId)
     return await super.sendMessage(rawId, text, opts)
   }
 
   override async abort(rawId: string): Promise<boolean> {
     markAntigravityAborted(rawId)
+    this.bridgeBus?.cancelPendingApproval('antigravity', rawId)
     return await super.abort(rawId)
+  }
+
+  async renameSession(rawId: string, title: string): Promise<boolean> {
+    const cleanTitle = title.trim()
+    if (!cleanTitle) return false
+    const lsRes = await this.bridgeBus?.callAntigravityConversationService('UpdateConversation', {
+      conversationId: rawId,
+      annotations: { title: cleanTitle },
+    })
+    const localOk = mutateAntigravityPbtxtAnnotation(rawId, { title: cleanTitle })
+    const cache = this.sessions.get(rawId)
+    if (cache) cache.title = cleanTitle
+    invalidateAntigravitySessionIndex()
+    return Boolean(lsRes?.ok || localOk)
+  }
+
+  async archiveSession(rawId: string, archived: boolean): Promise<boolean> {
+    const lsRes = await this.bridgeBus?.callAntigravityConversationService('UpdateConversation', {
+      conversationId: rawId,
+      annotations: { archived },
+    })
+    const localOk = mutateAntigravityPbtxtAnnotation(rawId, { archived })
+    if (archived) {
+      this.createdRawIds.delete(rawId)
+    }
+    invalidateAntigravitySessionIndex()
+    return Boolean(lsRes?.ok || localOk)
+  }
+
+  async pinSession(rawId: string, pinned: boolean): Promise<boolean> {
+    const lsRes = await this.bridgeBus?.callAntigravityConversationService('UpdateConversation', {
+      conversationId: rawId,
+      annotations: { pinned },
+    })
+    const localOk = mutateAntigravityPbtxtAnnotation(rawId, { pinned })
+    invalidateAntigravitySessionIndex()
+    return Boolean(lsRes?.ok || localOk)
+  }
+
+  async deleteSession(rawId: string): Promise<boolean> {
+    await this.abort(rawId).catch(() => false)
+    const lsRes = await this.bridgeBus?.callAntigravityConversationService('DeleteConversation', {
+      conversationId: rawId,
+    })
+    const localOk = deleteAntigravityLocalArtifacts(rawId)
+    this.sessions.delete(rawId)
+    this.createdRawIds.delete(rawId)
+    this.deletedRawIds.add(rawId)
+    invalidateAntigravitySessionIndex()
+    return Boolean(lsRes?.ok || localOk)
   }
 
   private isSameDirPath(a: string, b: string): boolean {
@@ -91,7 +230,8 @@ export class AntigravityBackend extends AcpSessionBackend {
     return na !== '' && na === nb
   }
 
-  override async listSessions(limit = 40): Promise<BackendSessionRow[]> {
+  override async listSessions(limit = 40, opts?: { includeArchived?: boolean }): Promise<BackendSessionRow[]> {
+    const includeArchived = opts?.includeArchived === true
     // 先取足量原始列表，避免桌面端大量已归档历史会话把当前活跃会话挤出 limit 截断
     const rawRows = await super.listSessions(Math.max(limit * 5, 200))
     const index = readAntigravitySessionIndex()
@@ -99,22 +239,25 @@ export class AntigravityBackend extends AcpSessionBackend {
     const byId = new Map<string, BackendSessionRow>()
 
     for (const row of rawRows) {
+      if (this.deletedRawIds.has(row.rawId)) continue
       const meta = index.get(row.rawId)
       const inMemRunning = super.isRunning(row.rawId)
       const isCreatedHere = this.createdRawIds.has(row.rawId)
-      if (meta?.archived && !inMemRunning) {
-        this.createdRawIds.delete(row.rawId)
+      if (meta && (meta.isSubagent || meta.killed || meta.isOrphanStub) && !inMemRunning && !isCreatedHere) {
         continue
       }
-      if (meta?.hidden && !inMemRunning && !isCreatedHere) {
-        continue
+      if (meta?.archived && !inMemRunning) {
+        this.createdRawIds.delete(row.rawId)
+        if (!includeArchived) continue
       }
       byId.set(row.rawId, row)
     }
 
-    // 补充桌面端 conversation_summaries.db 中活跃但 ACP 列表暂未返回的会话
+    // 补充桌面端 conversation_summaries.db 中存在但 ACP 列表暂未返回的会话
     for (const meta of index.values()) {
-      if (meta.hidden || byId.has(meta.rawId)) continue
+      if (this.deletedRawIds.has(meta.rawId) || byId.has(meta.rawId)) continue
+      if (meta.isSubagent || meta.killed || meta.isOrphanStub) continue
+      if (meta.archived && !includeArchived) continue
       const displayCwd = meta.workspaceUri ? this.normalizeSessionCwd(meta.workspaceUri) : ''
       const title = meta.title || this.defaultSessionTitle(false)
       const cache = this.getOrCreateCache(meta.rawId, displayCwd || home, title)
@@ -127,17 +270,24 @@ export class AntigravityBackend extends AcpSessionBackend {
         cwd: displayCwd,
         updatedAt: meta.updatedAt > 0 ? meta.updatedAt : cache.updatedAt,
         running: cache.running,
-        asking: cache.pendingAsk !== null,
+        asking: this.getAsk(meta.rawId).pending !== null,
+        archived: meta.archived,
+        pinned: meta.pinned,
         model: cache.model ? { provider: this.id, model: cache.model, reasoningEffort: '' } : null,
       })
     }
 
     const activeRows: BackendSessionRow[] = []
+    const archivedRows: BackendSessionRow[] = []
     for (const row of byId.values()) {
       const meta = index.get(row.rawId)
       const disk = probeAntigravityDiskActivity(row.rawId)
 
       if (meta?.title) row.title = meta.title
+      row.archived = meta?.archived === true
+      row.pinned = meta?.pinned === true
+      row.asking = this.getAsk(row.rawId).pending !== null
+
       if (meta?.workspaceUri) {
         row.cwd = this.normalizeSessionCwd(meta.workspaceUri)
       } else if (this.isSameDirPath(row.cwd, home)) {
@@ -153,7 +303,9 @@ export class AntigravityBackend extends AcpSessionBackend {
         cache.updatedAt = authoritativeUpdatedAt
       }
 
-      if (disk.running) row.running = true
+      if (disk.running || this.bridgeBus?.isSessionRunningViaBridge('antigravity', row.rawId)) {
+        row.running = true
+      }
       if (disk.model && !row.model) {
         row.model = { provider: this.id, model: disk.model, reasoningEffort: '' }
       }
@@ -163,15 +315,20 @@ export class AntigravityBackend extends AcpSessionBackend {
         row.preview = meta.preview
       }
 
-      activeRows.push(row)
+      if (row.archived) {
+        archivedRows.push(row)
+      } else {
+        activeRows.push(row)
+      }
     }
 
     activeRows.sort((a, b) => b.updatedAt - a.updatedAt)
-    const sliced = activeRows.slice(0, limit)
+    archivedRows.sort((a, b) => b.updatedAt - a.updatedAt)
+    const slicedActive = activeRows.slice(0, limit)
 
     // 对前 8 条活跃会话读取增量磁盘转录，确保列表摘要始终展示最新一条消息而非首句
     let lazyReads = 0
-    for (const row of sliced) {
+    for (const row of slicedActive) {
       if (lazyReads >= 8) break
       const disk = probeAntigravityDiskActivity(row.rawId)
       if (disk.preview) {
@@ -191,8 +348,11 @@ export class AntigravityBackend extends AcpSessionBackend {
       }
     }
 
-    sliced.sort((a, b) => b.updatedAt - a.updatedAt)
-    return sliced
+    slicedActive.sort((a, b) => b.updatedAt - a.updatedAt)
+    if (!includeArchived) {
+      return slicedActive
+    }
+    return [...slicedActive, ...archivedRows.slice(0, Math.min(limit, 30))]
   }
 
   override async getMessages(
@@ -201,6 +361,7 @@ export class AntigravityBackend extends AcpSessionBackend {
   ): Promise<BackendMessagesResult> {
     const cache = this.getOrCreateCache(rawId)
     const disk = readAntigravityTranscript(rawId)
+    const bridgeRunning = this.bridgeBus?.isSessionRunningViaBridge('antigravity', rawId) === true
     if (disk !== null && disk.messages.length > 0) {
       if (disk.model) cache.model = disk.model
       if (disk.updatedAt > cache.updatedAt) cache.updatedAt = disk.updatedAt
@@ -208,7 +369,7 @@ export class AntigravityBackend extends AcpSessionBackend {
 
       // 若同时存在本机手机发起的流式回合，把未落盘的实时增量拼到末尾，避免闪回
       const merged = disk.messages.slice()
-      const running = cache.running || disk.running
+      const running = cache.running || disk.running || bridgeRunning
       if (cache.running && cache.activeAssistant) {
         const live = cache.activeAssistant
         const tail = merged[merged.length - 1]
@@ -233,7 +394,7 @@ export class AntigravityBackend extends AcpSessionBackend {
         model: cache.model || disk.model || undefined,
         cwd: cache.cwd,
         running,
-        asking: cache.pendingAsk !== null,
+        asking: this.getAsk(rawId).pending !== null,
         tasks,
         context: disk.context,
         stats: disk.stats,
@@ -296,8 +457,6 @@ export class AntigravityBackend extends AcpSessionBackend {
 
   private buildAcpArgs(): string[] {
     const args: string[] = ['acp']
-    // 当本机存在桌面版 Antigravity 数据目录（~/.gemini/antigravity）时显式对齐该目录，
-    // 避免 agy acp 默认使用 antigravity-cli 导致列出的桌面历史会话在 session/load 时报 Session not found (-32002)。
     const desktopDir = join(homedir(), '.gemini', 'antigravity')
     if (existsSync(desktopDir)) {
       args.push('--app-data-dir', 'antigravity')

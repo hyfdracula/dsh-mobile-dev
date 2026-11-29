@@ -746,6 +746,25 @@ export struct SessionList {
     }
   }
 
+  private async doDelete(r: SessionRow): Promise<void> {
+    Haptics.soft();
+    try {
+      const ok: boolean = await this.api.deleteSession(r.id);
+      if (!ok) {
+        Toast.err('删除失败');
+        return;
+      }
+      Unread.markRead(r.id);
+      const nextAll: SessionRow[] = this.allRows.filter((x: SessionRow): boolean => x.id !== r.id);
+      this.api.cacheSessions(nextAll);
+      this.rowSig = '';
+      this.applyFetchedRows(nextAll);
+      Toast.ok('已删除「' + (r.title === '' ? '(untitled)' : r.title) + '」');
+    } catch (e) {
+      Toast.err('删除失败：' + (e as Error).message);
+    }
+  }
+
   private enterSelect(initialId: string = ''): void {
     Haptics.tap();
     this.selectOn = true;
@@ -1197,6 +1216,7 @@ export struct SessionList {
                         },
                         onPin: () => { void this.doPin(m.row); },
                         onArchive: () => { void this.doArchiveOrRestore(m.row, this.archivedView); },
+                        onDelete: () => { void this.doDelete(m.row); },
                         onCopyId: () => { void copyText(m.row.id, '已复制会话 ID'); },
                         onFork: () => { void this.doFork(m.row); }
                       })

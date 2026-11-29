@@ -84,7 +84,7 @@ export struct AgentPanel {
 
   private enginesSummary(): string {
     if (this.cachedList.length === 0) {
-      return '管理 DSH / Codex / Claude / OpenCode / Antigravity';
+      return '管理内置多引擎、增强插件与自定义 ACP 智能体';
     }
     const enabledNames: string[] = [];
     for (let i = 0; i < this.cachedList.length; i++) {

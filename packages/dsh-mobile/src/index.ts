@@ -14,6 +14,8 @@ import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { createAskBridge } from './ask-bridge.ts'
 import { BackendRegistry } from './backends/registry.ts'
+import { BridgeBus } from './bridge/bridge-bus.ts'
+import { CompanionPluginManager } from './bridge/plugin-manager.ts'
 import {
   generateX25519Keypair,
   NoiseCipherState,
@@ -46,6 +48,9 @@ import { createWorkspaceFsRoutes } from './routes/workspace-fs.ts'
 import {
   allowTerminal,
   answerMode,
+  bridgeApprovalMap,
+  bridgeSecretPath,
+  customBackends,
   DEFAULT_PORT,
   dshHome,
   enabledBackends,
@@ -53,16 +58,21 @@ import {
   PairingRuntime,
   pairPayload,
   pairPrefs,
+  PHONE_ONLINE_MS,
   PRESENCE_TTL_MS,
   previewPorts,
   pushTargets,
   record,
+  removeCustomBackendState,
   removePushTarget,
+  resolveBridgeSecret,
   resolveE2eeKeypair,
   resolveHostId,
   resolveToken,
   setBackendEnabled,
+  setBridgeApproval,
   statePath,
+  upsertCustomBackendState,
   upsertPushTarget,
   VERSION,
   writeState,
@@ -159,10 +169,51 @@ export function apply(ctx: any, rawConfig?: Config): void {
   const deepContext = createDeepContextReader(service, logFile)
   const flags = createWorkspaceFlags(service)
 
+  const bridgeBus = new BridgeBus({
+    getBridgeSecret: () => resolveBridgeSecret(),
+    isRemoteApprovalEnabled: (bid) => bridgeApprovalMap()[bid] === true,
+    canRouteApprovalToPhone: () => {
+      if (answerMode() === 'desktop') return false
+      const recentlySeen = pairing.phoneSeenAt > 0 && Date.now() - pairing.phoneSeenAt < PHONE_ONLINE_MS
+      const hasPush = pushTargets().some((t) => t.enabled)
+      return recentlySeen || hasPush
+    },
+    logFile,
+  })
+
+  const pluginManager = new CompanionPluginManager({
+    getGatewayVersion: () => VERSION,
+    getGatewayPort: () => port,
+    getBridgeSecretFile: () => bridgeSecretPath(),
+    ensureBridgeSecret: () => resolveBridgeSecret(),
+    isRemoteApprovalEnabled: (bid) => bridgeApprovalMap()[bid] === true,
+    setRemoteApprovalEnabled: (bid, enabled) => setBridgeApproval(bid, enabled),
+    isLiveConnected: (bid) => (bid === 'antigravity' ? bridgeBus.hasLiveAntigravityLs() : false),
+  })
+  pluginManager.syncInstalledConfigs()
+
   const backendRegistry = new BackendRegistry({
     getEnabledMap: enabledBackends,
     setEnabled: (id, on) => setBackendEnabled(id, on),
+    getCustomSpecs: customBackends,
+    saveCustomSpec: upsertCustomBackendState,
+    deleteCustomSpec: removeCustomBackendState,
+    getCompanionPlugin: (id) => pluginManager.getPluginInfo(id),
     dshVersion: VERSION,
+  })
+  const antigravityDriver = backendRegistry.getAntigravity()
+  antigravityDriver?.attachBridgeBus(bridgeBus)
+  bridgeBus.setListeners({
+    onEvent: (ev) => {
+      if (ev.backend === 'antigravity') {
+        antigravityDriver?.handleBridgeHookEvent(ev)
+      }
+    },
+    onApprovalChanged: (bid, rawId, ask) => {
+      if (bid === 'antigravity') {
+        antigravityDriver?.handleBridgeApprovalChanged(rawId, ask)
+      }
+    },
   })
   const fsRoutes = createWorkspaceFsRoutes({
     controller,
@@ -190,6 +241,7 @@ export function apply(ctx: any, rawConfig?: Config): void {
   notifyMonitor.start()
   const backendRoutes = createBackendRoutes({
     registry: backendRegistry,
+    pluginManager,
     sigOf,
     sigTtlSec: SIG_TTL_SEC,
     logFile,
@@ -376,6 +428,10 @@ export function apply(ctx: any, rawConfig?: Config): void {
 
     if (path === '/health') {
       send(res, 200, { ok: true, name: 'dsh-mobile', version: VERSION, pid: process.pid, host: hostname(), hostId })
+      return
+    }
+
+    if (await bridgeBus.tryHandle(req, res, path, method)) {
       return
     }
 
@@ -991,6 +1047,8 @@ export function apply(ctx: any, rawConfig?: Config): void {
     revokeDevice: (deviceId, revoked) => e2eeRoutes.revokeDevice(deviceId, revoked),
     pairPayload: (base, code, alts) => pairPayload(base, code, alts),
     record: (line) => record(logFile, line),
+    backendRegistry,
+    pluginManager,
   })
 
   try {
@@ -1055,6 +1113,7 @@ export function apply(ctx: any, rawConfig?: Config): void {
       void record(logFile, 'disposing; releasing live asks, streams, terminals, e2ee, web-console and listener')
       askBridge.delegateAll('plugin-dispose')
       notifyMonitor?.dispose()
+      bridgeBus.dispose()
       backendRoutes.disposeStreams()
       backendRegistry.dispose()
       sessionRoutes.disposeStreams()

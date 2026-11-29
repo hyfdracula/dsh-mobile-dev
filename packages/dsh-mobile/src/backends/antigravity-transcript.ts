@@ -5,10 +5,11 @@
  * - 结合只读 SQLite `conversations/<id>.db`（`steps.status === 2`）及 `-wal` 时间戳实时感知
  *   桌面端「正在思考（step_type=15） / 正在执行工具（step_type=132）」状态，无需等待回合结束。
  */
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
+import { atomicWriteSync } from '../state.ts'
 import {
   buildContextUsage,
   createEmptyContextBuckets,
@@ -745,6 +746,10 @@ export interface AntigravitySessionMeta {
   stepCount: number
   runningHint: boolean
   archived: boolean
+  pinned: boolean
+  isSubagent: boolean
+  killed: boolean
+  isOrphanStub: boolean
   hidden: boolean
   hasAnnotation: boolean
 }
@@ -756,6 +761,112 @@ interface SessionIndexCache {
 }
 
 let sessionIndexCache: SessionIndexCache | null = null
+
+export function invalidateAntigravitySessionIndex(): void {
+  sessionIndexCache = null
+}
+
+const SAFE_CONV_ID_RE = /^[a-z0-9][a-z0-9_-]{5,95}$/i
+
+function encodePbtxtString(val: string): string {
+  return JSON.stringify(val).slice(1, -1)
+}
+
+/**
+ * 更新或创建 `~/.gemini/antigravity/annotations/<rawId>.pbtxt`（作为 ConversationService 不可达时的原生兜底，
+ * 同时保持与 Antigravity 桌面端文本 Protobuf 注释格式 100% 兼容）。
+ */
+export function mutateAntigravityPbtxtAnnotation(
+  rawId: string,
+  patch: { title?: string; archived?: boolean; pinned?: boolean },
+): boolean {
+  const cleanId = rawId.trim()
+  if (!SAFE_CONV_ID_RE.test(cleanId)) return false
+  const annDir = join(baseAntigravityDir(), 'annotations')
+  const file = join(annDir, `${cleanId}.pbtxt`)
+  let txt = ''
+  try {
+    if (existsSync(file)) {
+      txt = readFileSync(file, 'utf8').trim()
+    }
+  } catch {
+    txt = ''
+  }
+
+  // 解析现有保留字段
+  const tm = /\btitle:\s*"((?:[^"\\]|\\.)*)"/.exec(txt)
+  let curTitle = tm ? decodePbtxtString(tm[1] ?? '') : ''
+  let curArchived = /\barchived:\s*true\b/.test(txt)
+  let curPinned = /\bpinned:\s*true\b/.test(txt)
+  const archTsMatch = /\barchival_status_timestamp:\s*\{[^}]*\}/.exec(txt)
+  const viewTsMatch = /\blast_user_view_time:\s*\{[^}]*\}/.exec(txt)
+
+  if (patch.title !== undefined) {
+    curTitle = patch.title.trim()
+  }
+  if (patch.archived !== undefined) {
+    curArchived = patch.archived
+  }
+  if (patch.pinned !== undefined) {
+    curPinned = patch.pinned
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000)
+  const parts: string[] = []
+  if (curTitle !== '') {
+    parts.push(`title:"${encodePbtxtString(curTitle)}"`)
+  }
+  if (curPinned) {
+    parts.push('pinned:true')
+  }
+  if (curArchived) {
+    parts.push('archived:true')
+    parts.push(archTsMatch ? archTsMatch[0] : `archival_status_timestamp:{seconds:${String(nowSec)} nanos:0}`)
+  }
+  if (viewTsMatch) {
+    parts.push(viewTsMatch[0])
+  } else {
+    parts.push(`last_user_view_time:{seconds:${String(nowSec)} nanos:0}`)
+  }
+
+  try {
+    atomicWriteSync(file, `${parts.join('  ')}\n`)
+    invalidateAntigravitySessionIndex()
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 清理本机指定 Antigravity 会话的落盘目录与注释文件（供删除会话兜底使用）。 */
+export function deleteAntigravityLocalArtifacts(rawId: string): boolean {
+  const cleanId = rawId.trim()
+  if (!SAFE_CONV_ID_RE.test(cleanId)) return false
+  const root = baseAntigravityDir()
+  let touched = false
+  const targets = [
+    join(root, 'annotations', `${cleanId}.pbtxt`),
+    join(root, 'conversations', `${cleanId}.db`),
+    join(root, 'conversations', `${cleanId}.db-wal`),
+    join(root, 'conversations', `${cleanId}.db-shm`),
+    join(root, 'brain', cleanId),
+  ]
+  for (const p of targets) {
+    try {
+      if (existsSync(p)) {
+        rmSync(p, { recursive: true, force: true })
+        touched = true
+      }
+    } catch {
+      // best effort
+    }
+  }
+  cache.delete(cleanId)
+  fullContextCache.delete(cleanId)
+  abortedAtMap.delete(cleanId)
+  invalidateAntigravitySessionIndex()
+  return touched
+}
 
 function parseAntigravityIsoTime(raw: unknown): number {
   if (typeof raw !== 'string') return 0
@@ -822,8 +933,8 @@ export function readAntigravitySessionIndex(): Map<string, AntigravitySessionMet
 
   const map = new Map<string, AntigravitySessionMeta>()
 
-  // 1. 扫描 annotations/*.pbtxt 获取精确的归档标记与桌面端自定义标题
-  const annMap = new Map<string, { archived: boolean; title: string }>()
+  // 1. 扫描 annotations/*.pbtxt 获取精确的归档/置顶标记与桌面端自定义标题
+  const annMap = new Map<string, { archived: boolean; pinned: boolean; title: string }>()
   try {
     if (existsSync(annDir)) {
       for (const name of readdirSync(annDir)) {
@@ -833,9 +944,10 @@ export function readAntigravitySessionIndex(): Map<string, AntigravitySessionMet
         try {
           const txt = readFileSync(join(annDir, name), 'utf8')
           const archived = /\barchived:\s*true\b/.test(txt)
+          const pinned = /\bpinned:\s*true\b/.test(txt)
           const tm = /\btitle:\s*"((?:[^"\\]|\\.)*)"/.exec(txt)
           const title = tm ? decodePbtxtString(tm[1] ?? '').trim() : ''
-          annMap.set(rawId, { archived, title })
+          annMap.set(rawId, { archived, pinned, title })
         } catch {
           // ignore unreadable annotation
         }
@@ -887,6 +999,7 @@ export function readAntigravitySessionIndex(): Map<string, AntigravitySessionMet
         const statusStr = typeof r.status === 'string' ? r.status : ''
         const runningHint = statusStr === 'CASCADE_RUN_STATUS_RUNNING' || Number(r.not_fully_idle ?? 0) !== 0
         const archived = ann?.archived === true || ftsArchived.has(rawId)
+        const pinned = ann?.pinned === true
         const isSubagent = nestingDepth > 0 || parentId !== ''
         const isOrphanStub = (stepCount <= 0 && !title) || (!title && !projectId && !hasAnnotation)
         const hidden = archived || isSubagent || killed || isOrphanStub
@@ -901,6 +1014,10 @@ export function readAntigravitySessionIndex(): Map<string, AntigravitySessionMet
           stepCount,
           runningHint,
           archived,
+          pinned,
+          isSubagent,
+          killed,
+          isOrphanStub,
           hidden,
           hasAnnotation,
         })
@@ -929,6 +1046,10 @@ export function readAntigravitySessionIndex(): Map<string, AntigravitySessionMet
       stepCount: 0,
       runningHint: false,
       archived: ann.archived,
+      pinned: ann.pinned,
+      isSubagent: false,
+      killed: false,
+      isOrphanStub: false,
       hidden: ann.archived,
       hasAnnotation: true,
     })

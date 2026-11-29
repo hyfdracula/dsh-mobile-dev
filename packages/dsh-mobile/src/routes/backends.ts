@@ -6,6 +6,7 @@
  *   统一转交对应驱动，复用相同 JSON 与 SSE `event: update` 契约，自动继承 E2EE 端到端加密。
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { parseCliArgsInput } from '../backends/custom-acp-backend.ts'
 import type { BackendRegistry } from '../backends/registry.ts'
 import type {
   AgentBackend,
@@ -13,6 +14,7 @@ import type {
   BackendImageInput,
   BackendStreamEvent,
 } from '../backends/types.ts'
+import type { CompanionPluginManager } from '../bridge/plugin-manager.ts'
 import { readJson, send } from '../http-util.ts'
 import type { ContextUsage, SessionStats } from '../projections.ts'
 import { contextUsageFingerprint } from '../context-usage.ts'
@@ -22,6 +24,7 @@ import type { ChatMessage, ToolTrace } from '../transcript.ts'
 
 export interface BackendRoutesDeps {
   registry: BackendRegistry
+  pluginManager?: CompanionPluginManager
   sigOf: (kind: string, value: string, exp: string) => string
   sigTtlSec: number
   logFile: string
@@ -366,16 +369,58 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
     path: string,
     method: string,
   ): Promise<boolean> => {
-    // 1. 列出全部 Agent 后端及本机检测状态
+    // 1. 列出全部 Agent 后端及本机检测状态（附带预设自定义 ACP 模板）
     if (path === '/api/backends' && method === 'GET') {
       const refresh = url.searchParams.get('refresh') === '1'
       const backends = await deps.registry.listBackendInfos(refresh)
-      send(res, 200, { ok: true, backends })
+      send(res, 200, { ok: true, backends, templates: deps.registry.listTemplates() })
       return true
     }
 
-    // 2. 开关某个外部后端
-    const toggleMatch = /^\/api\/backends\/(codex|claude|opencode|antigravity)\/toggle$/.exec(path)
+    if (path === '/api/backends/templates' && method === 'GET') {
+      send(res, 200, { ok: true, templates: deps.registry.listTemplates() })
+      return true
+    }
+
+    // 1.5 新增或更新通用自定义 ACP 引擎
+    if (path === '/api/backends/custom' && method === 'POST') {
+      const body = await readJson(req)
+      const id = typeof body.id === 'string' ? body.id : ''
+      const label = typeof body.label === 'string' ? body.label : ''
+      const command = typeof body.command === 'string' ? body.command : ''
+      const args = Array.isArray(body.args) ? parseCliArgsInput(body.args) : parseCliArgsInput(body.argsText)
+      const autoApprove = body.autoApprove === true
+      const templateId = typeof body.templateId === 'string' ? body.templateId.trim() : undefined
+      const backend = await deps.registry.upsertCustomBackend({
+        id,
+        label,
+        command,
+        args,
+        autoApprove,
+        templateId,
+        enableNow: body.enableNow !== false,
+      })
+      await record(deps.logFile, `200 BACKEND upsert custom id=${backend.id} cmd=${command}`)
+      send(res, 200, { ok: true, backend })
+      return true
+    }
+
+    // 1.6 删除自定义 ACP 引擎
+    const delCustomMatch = /^\/api\/backends\/custom\/([a-z][a-z0-9_-]{1,31})(?:\/delete)?$/.exec(path)
+    if (delCustomMatch && (method === 'DELETE' || method === 'POST')) {
+      const id = delCustomMatch[1] as string
+      const removed = deps.registry.removeCustomBackend(id)
+      if (!removed) {
+        send(res, 404, { error: `未找到自定义引擎: ${id}` })
+        return true
+      }
+      await record(deps.logFile, `200 BACKEND delete custom id=${id}`)
+      send(res, 200, { ok: true, id })
+      return true
+    }
+
+    // 2. 开关任意已注册外部后端（内置 4 引擎 + 自定义 ACP 引擎）
+    const toggleMatch = /^\/api\/backends\/([a-z][a-z0-9_-]{1,31})\/toggle$/.exec(path)
     if (toggleMatch && method === 'POST') {
       const id = toggleMatch[1] as BackendId
       const body = await readJson(req)
@@ -384,6 +429,47 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
       await record(deps.logFile, `200 BACKEND toggle ${id}=${String(want)}`)
       send(res, 200, { ok: true, backend })
       return true
+    }
+
+    // 2.5 配套宿主增强桥接插件管理（查询 / 安装 / 卸载 / 配置）
+    const pluginMatch = /^\/api\/backends\/([a-z][a-z0-9_-]{1,31})\/plugin(?:\/(install|uninstall|config))?$/.exec(path)
+    if (pluginMatch) {
+      if (!deps.pluginManager) {
+        send(res, 501, { error: '配套插件管理模块尚未就绪' })
+        return true
+      }
+      const id = pluginMatch[1] as BackendId
+      const act = pluginMatch[2] ?? ''
+      if (act === '' && method === 'GET') {
+        const plugin = deps.pluginManager.getPluginInfo(id)
+        send(res, 200, { ok: true, plugin })
+        return true
+      }
+      if (act === 'install' && method === 'POST') {
+        const plugin = deps.pluginManager.installPlugin(id)
+        const backend = await deps.registry.infoOf(id, false)
+        await record(deps.logFile, `200 PLUGIN install backend=${id}`)
+        send(res, 200, { ok: true, plugin, backend })
+        return true
+      }
+      if (act === 'uninstall' && method === 'POST') {
+        const plugin = deps.pluginManager.uninstallPlugin(id)
+        const backend = await deps.registry.infoOf(id, false)
+        await record(deps.logFile, `200 PLUGIN uninstall backend=${id}`)
+        send(res, 200, { ok: true, plugin, backend })
+        return true
+      }
+      if (act === 'config' && method === 'POST') {
+        const body = await readJson(req)
+        const plugin = deps.pluginManager.configurePlugin(id, {
+          remoteApproval: typeof body.remoteApproval === 'boolean' ? body.remoteApproval : undefined,
+          enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+        })
+        const backend = await deps.registry.infoOf(id, false)
+        await record(deps.logFile, `200 PLUGIN config backend=${id} remoteApproval=${String(plugin.remoteApproval)}`)
+        send(res, 200, { ok: true, plugin, backend })
+        return true
+      }
     }
 
     // 3. 新建外部后端会话（若 body.backend 未传或为 'dsh'，交由原有 sessionRoutes 处理）
@@ -684,6 +770,73 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
 
     if (sub === 'goal' && method === 'GET') {
       send(res, 200, { ok: true, goal: null })
+      return true
+    }
+
+    if (sub === '' && method === 'PATCH') {
+      const body = await readJson(req)
+      const title = typeof body.title === 'string' ? body.title.trim() : ''
+      if (!title) {
+        send(res, 400, { error: '会话标题不能为空' })
+        return true
+      }
+      if (!driver.renameSession) {
+        send(res, 400, { error: `${driver.label} 暂不支持重命名会话` })
+        return true
+      }
+      const ok = await driver.renameSession(rawId, title)
+      if (!ok) {
+        send(res, 500, { error: `${driver.label} 重命名会话失败` })
+        return true
+      }
+      await record(deps.logFile, `200 PATCH rename external session=${sessionId}`)
+      send(res, 200, { ok: true, sessionId, title })
+      return true
+    }
+
+    if (sub === 'archive' && method === 'POST') {
+      if (!driver.archiveSession) {
+        send(res, 400, { error: `${driver.label} 暂不支持归档会话` })
+        return true
+      }
+      const ok = await driver.archiveSession(rawId, true)
+      await record(deps.logFile, `200 POST archive external session=${sessionId}`)
+      send(res, ok ? 200 : 500, ok ? { ok: true, sessionId, archived: true } : { error: '归档失败' })
+      return true
+    }
+
+    if (sub === 'unarchive' && method === 'POST') {
+      if (!driver.archiveSession) {
+        send(res, 400, { error: `${driver.label} 暂不支持恢复归档会话` })
+        return true
+      }
+      const ok = await driver.archiveSession(rawId, false)
+      await record(deps.logFile, `200 POST unarchive external session=${sessionId}`)
+      send(res, ok ? 200 : 500, ok ? { ok: true, sessionId, archived: false } : { error: '恢复失败' })
+      return true
+    }
+
+    if (sub === 'pin' && method === 'POST') {
+      if (!driver.pinSession) {
+        send(res, 400, { error: `${driver.label} 暂不支持置顶会话` })
+        return true
+      }
+      const body = await readJson(req)
+      const pinned = body.pinned === true
+      const ok = await driver.pinSession(rawId, pinned)
+      await record(deps.logFile, `200 POST pin external session=${sessionId} pinned=${String(pinned)}`)
+      send(res, ok ? 200 : 500, ok ? { ok: true, sessionId, pinned } : { error: '置顶操作失败' })
+      return true
+    }
+
+    if ((sub === '' && method === 'DELETE') || (sub === 'delete' && method === 'POST')) {
+      if (!driver.deleteSession) {
+        send(res, 400, { error: `${driver.label} 暂不支持删除会话` })
+        return true
+      }
+      const ok = await driver.deleteSession(rawId)
+      await record(deps.logFile, `200 DELETE external session=${sessionId}`)
+      send(res, ok ? 200 : 500, ok ? { ok: true, sessionId } : { error: '删除会话失败' })
       return true
     }
 

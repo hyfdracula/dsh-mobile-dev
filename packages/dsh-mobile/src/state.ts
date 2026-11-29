@@ -16,9 +16,10 @@ import { appendFile, mkdir, rename, stat, unlink } from 'node:fs/promises'
 import { homedir, hostname } from 'node:os'
 import { dirname, join } from 'node:path'
 import { decodeBase64Flexible, generateX25519Keypair, x25519PublicFromPrivate } from './crypto/noise.ts'
+import { isValidCustomBackendId, type CustomAcpBackendSpec } from './backends/types.ts'
 import { hostPort, isLocalHostHeader, lanAddresses, lanRank, tokenMatches } from './http-util.ts'
 
-export const VERSION = '3.2.0'
+export const VERSION = '3.2.1'
 export const DEFAULT_PORT = 8901
 export const PAIR_TTL_MS = 15 * 60 * 1000
 export const PAIR_FAIL_LIMIT = 8
@@ -77,6 +78,8 @@ export interface MobileState {
   allowTerminal?: boolean
   previewPorts?: number[]
   enabledBackends?: Record<string, boolean>
+  customBackends?: CustomAcpBackendSpec[]
+  bridgeApproval?: Record<string, boolean>
 }
 
 /** 当前有效的 6 位一次性配对码，自带累计错误次数。 */
@@ -248,8 +251,105 @@ export function enabledBackends(): Record<string, boolean> {
 /** 持久化某个外部 Agent 后端的开关状态。 */
 export function setBackendEnabled(id: string, enabled: boolean): void {
   const next = enabledBackends()
-  next[id] = enabled
+  if (enabled) {
+    next[id] = true
+  } else {
+    delete next[id]
+  }
   writeState({ enabledBackends: next })
+}
+
+/** 读取用户自定义的 ACP 引擎列表。 */
+export function customBackends(): CustomAcpBackendSpec[] {
+  const raw = readState().customBackends
+  if (!Array.isArray(raw)) return []
+  const out: CustomAcpBackendSpec[] = []
+  const seen = new Set<string>()
+  for (const item of raw as unknown[]) {
+    if (!item || typeof item !== 'object') continue
+    const o = item as Record<string, unknown>
+    const id = typeof o.id === 'string' ? o.id.trim().toLowerCase() : ''
+    const label = typeof o.label === 'string' ? o.label.trim() : ''
+    const command = typeof o.command === 'string' ? o.command.trim() : ''
+    if (!id || !label || !command || seen.has(id) || !isValidCustomBackendId(id)) continue
+    seen.add(id)
+    const args = Array.isArray(o.args)
+      ? o.args.map((a) => (typeof a === 'string' ? a.trim() : '')).filter((a) => a.length > 0).slice(0, 24)
+      : []
+    out.push({
+      id,
+      label,
+      command,
+      args,
+      autoApprove: o.autoApprove === true,
+      templateId: typeof o.templateId === 'string' ? o.templateId : undefined,
+      createdAt: typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : Date.now(),
+    })
+  }
+  return out
+}
+
+/** 新增或覆盖一条自定义 ACP 引擎配置。 */
+export function upsertCustomBackendState(spec: CustomAcpBackendSpec): CustomAcpBackendSpec[] {
+  const list = customBackends().filter((x) => x.id !== spec.id)
+  list.push(spec)
+  writeState({ customBackends: list })
+  return list
+}
+
+/** 删除一条自定义 ACP 引擎配置。 */
+export function removeCustomBackendState(id: string): CustomAcpBackendSpec[] {
+  const cleanId = id.trim().toLowerCase()
+  const list = customBackends().filter((x) => x.id !== cleanId)
+  writeState({ customBackends: list })
+  return list
+}
+
+/** 各引擎配套桥接插件的手机远程工具审批开关（默认关闭，不阻断桌面端正常操作）。 */
+export function bridgeApprovalMap(): Record<string, boolean> {
+  const raw = readState().bridgeApproval
+  if (!raw || typeof raw !== 'object') return {}
+  const out: Record<string, boolean> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    if (v === true) out[k] = true
+  }
+  return out
+}
+
+export function setBridgeApproval(backendId: string, enabled: boolean): void {
+  const next = bridgeApprovalMap()
+  if (enabled) {
+    next[backendId] = true
+  } else {
+    delete next[backendId]
+  }
+  writeState({ bridgeApproval: next })
+}
+
+/** 本机 Bridge 独立密钥文件路径（权限 0600，仅 127.0.0.1 Hook 脚本可读，与手机配对令牌完全隔离）。 */
+export const bridgeSecretPath = (): string => join(dshHome(), 'bridge-secret.key')
+
+let cachedBridgeSecret = ''
+
+/** 读取或首次生成本机 Bridge 独立密钥（绝不写入日志或对外暴露）。 */
+export function resolveBridgeSecret(): string {
+  if (cachedBridgeSecret.length >= 24) return cachedBridgeSecret
+  const file = bridgeSecretPath()
+  try {
+    if (existsSync(file)) {
+      const existing = readFileSync(file, 'utf8').trim()
+      if (existing.length >= 24) {
+        cachedBridgeSecret = existing
+        return cachedBridgeSecret
+      }
+    }
+  } catch {
+    // regenerate below
+  }
+  const secret = randomBytes(32).toString('base64url')
+  atomicWriteSync(file, `${secret}\n`, 0o600)
+  cachedBridgeSecret = secret
+  return secret
 }
 
 /** 读取或首次铸造 Bearer 令牌（绝不向日志打印明文）。 */

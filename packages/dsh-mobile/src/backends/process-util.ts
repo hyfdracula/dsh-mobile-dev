@@ -152,6 +152,32 @@ export function resolveCliCommand(name: string, force = false): ResolvedCli | nu
   return null
 }
 
+/**
+ * 解析用户自定义 ACP 引擎命令：
+ * - 若为纯命令名（如 `gemini`、`qwen`、`goose`），走 `resolveCliCommand` 查 PATH 与 npm shim；
+ * - 若为本机真实存在的绝对文件路径（`.exe` / 二进制 / `.cmd` / `.mjs` / `.js`），直接以 `shell: false` 绑定。
+ */
+export function resolveCustomExecutable(rawCommand: string, force = false): ResolvedCli | null {
+  const trimmed = rawCommand.trim()
+  if (!trimmed || trimmed.includes('\0')) return null
+  if (/^[a-z0-9._-]+$/i.test(trimmed)) {
+    return resolveCliCommand(trimmed, force)
+  }
+  try {
+    const abs = resolve(trimmed)
+    if (!existsSync(abs) || !statSync(abs).isFile()) return null
+    if (process.platform === 'win32' && /\.cmd$/i.test(abs)) {
+      return parseWindowsCmdShim(abs)
+    }
+    if (/\.(?:m?js|cjs)$/i.test(abs)) {
+      return { command: resolveNodeExecutable(), prefixArgs: [abs], displayPath: abs }
+    }
+    return { command: abs, prefixArgs: [], displayPath: abs }
+  } catch {
+    return null
+  }
+}
+
 /** 以非 shell 方式安全拉起已解析的白名单 CLI。 */
 export function spawnCli(
   cli: ResolvedCli,

@@ -459,11 +459,7 @@ export function createSessionRoutes(deps: SessionRouteDeps): SessionRoutesBundle
     if (path === '/api/sessions' && method === 'GET') {
       const wantBackendRaw = (url.searchParams.get('backend') ?? 'all').trim().toLowerCase()
       const wantBackend: BackendId | 'all' =
-        wantBackendRaw === 'dsh' ||
-        wantBackendRaw === 'codex' ||
-        wantBackendRaw === 'claude' ||
-        wantBackendRaw === 'opencode' ||
-        wantBackendRaw === 'antigravity'
+        wantBackendRaw === 'dsh' || (wantBackendRaw !== '' && wantBackendRaw !== 'all' && deps.backendRegistry?.hasBackend(wantBackendRaw))
           ? wantBackendRaw
           : 'all'
 
@@ -484,7 +480,7 @@ export function createSessionRoutes(deps: SessionRouteDeps): SessionRoutesBundle
       }
 
       const extSessions = deps.backendRegistry
-        ? await deps.backendRegistry.listExternalSessions(wantBackend, 30)
+        ? await deps.backendRegistry.listExternalSessions(wantBackend, 30, true)
         : []
 
       const rawSessions = [...dshSessions, ...extSessions].sort(

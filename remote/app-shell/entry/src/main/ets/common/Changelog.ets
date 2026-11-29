@@ -41,6 +41,18 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.2.1',
+    date: '2026-11-29',
+    channel: 'dev',
+    summary: '多 Agent 桥接平台一期：动态引擎注册表、自定义 ACP 智能体、本地 Bridge 总线与 Antigravity 增强插件',
+    items: [
+      '动态多引擎注册中心与通用自定义 ACP 引擎：解除固定 4 引擎限制，支持零代码填写任意支持 ACP v1 的 CLI 命令接入，并内置 Gemini CLI、Qwen Code、Goose、Kimi CLI 一键预设模板。',
+      '本地回环 Bridge 回调总线：新增严格绑定 127.0.0.1 与独立密钥鉴权的 /api/bridge/event 与 /api/bridge/approve 通道，支持毫秒级生命周期事件推送与非只读工具手机远程拦截审批（离线或超时自动放行，零阻塞桌面端）。',
+      'Antigravity 配套增强插件（agent-mobile-bridge）与会话全生命周期管理：支持桌面与手机端一键安装、更新、卸载及远程审批开关；打通官方 ConversationService 与本地 .pbtxt 注释双通道，手机端支持对 Antigravity 会话重命名、置顶、归档/恢复与删除。',
+      '桌面 DSH 设置面板与鸿蒙客户端同步升级：新增多智能体引擎与增强插件卡片、自定义 ACP 智能体半模态配置面板，以及按后端能力动态展开的会话卡片菜单。'
+    ]
+  },
+  {
     version: 'v3.2.0',
     date: '2026-11-29',
     channel: 'release',
