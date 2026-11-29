@@ -41,6 +41,19 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.2.0',
+    date: '2026-11-29',
+    channel: 'release',
+    summary: 'v3.1 -> v3.2 跨中版本汇总：多引擎任务步骤与上下文明细、极简两步配对、华为推送打通与全链路加固',
+    items: [
+      '全引擎任务步骤与实时上下文窗口：5 大引擎（DSH / Antigravity / Codex / Claude Code / OpenCode）统一接入可折叠任务步骤清单与实时上下文构成明细（多色分段占比条、双列分类表与真实累计 Token）。',
+      'Antigravity 深度同步与多外部引擎加固：实时同步桌面端消息、思考/工具状态、真实时间戳与未归档会话列表；完成多引擎端到端压测，修复流式越界闪退、并发发送冲突、状态僵死与缓存提速。',
+      '极简两步配对与华为 Push Kit 打通：未配对首屏聚焦「电脑端准备 -> 扫码或粘贴连接令牌」两步流程；统一主/子仓包名为 com.agent.mobile，打通华为系统后台推送通道与错误码诊断。',
+      '设置与交互全面精修：纯蓝无底色欠阻尼弹簧 180 度旋正图标体系、独立二级「连接地址与外网」与「更新说明」页面（正式版仅展示跨中版本汇总）、修复引擎开关刷新/预设权限读取/深浅模式同步，并支持交流群自动复制并跳转 QQ。',
+      '桌面端设置与网关同步升级至 3.2.0：重构极简分层桌面面板、支持提问一键电脑端接管、过滤虚拟网卡地址并补齐全局默认预设与权限接口。'
+    ]
+  },
+  {
     version: 'v3.1.20',
     date: '2026-11-29',
     channel: 'dev',
