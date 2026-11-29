@@ -388,6 +388,9 @@ struct Index {
         curHostId,
         curE2eePub
       );
+      if (curE2eePub !== '') {
+        AppStorage.setOrCreate('linkEncrypted', true);
+      }
       this.applyNetMode();
       PushBridge.bindApi(this.api);
       this.machineName = Machines.displayName();

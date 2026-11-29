@@ -17,7 +17,13 @@ import {
   type ContextRawBuckets,
 } from '../context-usage.ts'
 import type { ContextUsage, SessionStats } from '../projections.ts'
-import { applyTaskToolCall, cloneTaskSteps, type TaskStep } from '../task-steps.ts'
+import {
+  applyTaskToolCall,
+  cloneTaskSteps,
+  settleTasksOnTurnEnd,
+  shouldResetTasksOnNewUserTurn,
+  type TaskStep,
+} from '../task-steps.ts'
 import type { ChatMessage, ToolTrace } from '../transcript.ts'
 
 const MAX_CACHE_ENTRIES = 24
@@ -460,6 +466,9 @@ function ingestTranscriptLine(state: ParsedSessionState, rawLine: string): void 
     state.lastStepStatus = status || 'DONE'
     state.lastStepHasTools = false
     if (!text) return
+    if (shouldResetTasksOnNewUserTurn(state.tasks)) {
+      state.tasks = []
+    }
 
     state.messages.push({
       seq: state.messages.length + 1,
@@ -1218,9 +1227,18 @@ export function readAntigravityTranscript(rawId: string): AntigravityTranscriptS
   const effectiveModel = state.model || fullCtx?.model || ''
   const context = buildContextUsage(effectivePrompt, effectiveModel, fullCtx?.buckets ?? state.windowBuckets)
 
+  const outTasks = (
+    !live.running
+    && state.lastStepType === 'PLANNER_RESPONSE'
+    && state.lastStepStatus === 'DONE'
+    && !state.lastStepHasTools
+  )
+    ? settleTasksOnTurnEnd(state.tasks, true)
+    : cloneTaskSteps(state.tasks)
+
   return {
     messages: outMessages,
-    tasks: cloneTaskSteps(state.tasks),
+    tasks: outTasks,
     context,
     stats: {
       turns: state.stats.turns,

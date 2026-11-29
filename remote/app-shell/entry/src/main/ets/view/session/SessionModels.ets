@@ -1,6 +1,6 @@
 import preferences from '@ohos.data.preferences';
 import { AppCtx } from '../../common/AppCtx';
-import { SessionRow } from '../../common/Api';
+import { BackendInfo, SessionRow } from '../../common/Api';
 import { dayKey } from '../../common/Format';
 import { Marks } from '../../common/Marks';
 
@@ -536,6 +536,98 @@ export function writeCachedPreviews(
     store.putSync('items', JSON.stringify(out));
     store.flushSync();
   } catch (e) {
+  }
+}
+
+/**
+ * 读取上次已启用的智能体引擎缓存，消除冷启动首屏之后引擎筛选胶囊插入导致的 42vp 二次微闪跳变。
+ */
+export function readCachedBackends(outShape: BackendInfo[]): BackendInfo[] {
+  try {
+    const opts: preferences.Options = { name: PREVIEW_CACHE_STORE };
+    const store: preferences.Preferences = preferences.getPreferencesSync(AppCtx.ability(), opts);
+    const raw: string = store.getSync('backends', '') as string;
+    if (raw === '') {
+      return outShape;
+    }
+    const parsed: BackendInfo[] = JSON.parse(raw) as BackendInfo[];
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed;
+    }
+  } catch (_e) {
+  }
+  return outShape;
+}
+
+export function writeCachedBackends(list: BackendInfo[]): void {
+  try {
+    const opts: preferences.Options = { name: PREVIEW_CACHE_STORE };
+    const store: preferences.Preferences = preferences.getPreferencesSync(AppCtx.ability(), opts);
+    store.putSync('backends', JSON.stringify(list));
+    store.flushSync();
+  } catch (_e) {
+  }
+}
+
+/**
+ * 持久化当前配对电脑最近活跃会话快照（最多 36 条），冷启动首帧零等待直接绽放，消除过渡 spinner 微闪。
+ */
+export function readCachedSessionRows(scopeId: string): SessionRow[] {
+  const empty: SessionRow[] = [];
+  if (scopeId === '') {
+    return empty;
+  }
+  try {
+    const opts: preferences.Options = { name: PREVIEW_CACHE_STORE };
+    const store: preferences.Preferences = preferences.getPreferencesSync(AppCtx.ability(), opts);
+    const raw: string = store.getSync('rows_v1_' + scopeId, '') as string;
+    if (raw === '') {
+      return empty;
+    }
+    const parsed: SessionRow[] = JSON.parse(raw) as SessionRow[];
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed;
+    }
+  } catch (_e) {
+  }
+  return empty;
+}
+
+export function writeCachedSessionRows(scopeId: string, list: SessionRow[]): void {
+  if (scopeId === '' || list.length === 0) {
+    return;
+  }
+  try {
+    const active: SessionRow[] = list.filter((r: SessionRow) => r.archived !== true);
+    active.sort((a: SessionRow, b: SessionRow) => {
+      const pa: number = a.pinned === true ? 0 : 1;
+      const pb: number = b.pinned === true ? 0 : 1;
+      if (pa !== pb) {
+        return pa - pb;
+      }
+      return b.updatedAt - a.updatedAt;
+    });
+    const slim: SessionRow[] = [];
+    for (let i = 0; i < active.length && slim.length < 36; i++) {
+      const r: SessionRow = active[i];
+      slim.push({
+        id: r.id,
+        title: r.title,
+        updatedAt: r.updatedAt,
+        cwd: r.cwd,
+        running: false,
+        asking: false,
+        archived: false,
+        pinned: r.pinned === true,
+        backend: r.backend,
+        preview: r.preview
+      });
+    }
+    const opts: preferences.Options = { name: PREVIEW_CACHE_STORE };
+    const store: preferences.Preferences = preferences.getPreferencesSync(AppCtx.ability(), opts);
+    store.putSync('rows_v1_' + scopeId, JSON.stringify(slim));
+    store.flushSync();
+  } catch (_e) {
   }
 }
 

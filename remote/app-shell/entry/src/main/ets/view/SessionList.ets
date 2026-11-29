@@ -16,14 +16,17 @@ import { TopFade, buildTransparentHdsTitle } from '../common/Chrome';
 import { EmptyState } from '../common/Widgets';
 import { copyText } from '../common/Clipboard';
 import { Haptics } from '../common/Haptics';
+import { Machines } from '../common/Machines';
 import { Toast } from '../common/Toast';
 import { Unread } from '../common/Unread';
 import { ChatParam } from '../common/Types';
 import {
   ListViewPrefs, RowModel, SessionDataSource, WsBuildResult, WsOpt,
   buildSessionRowModels, buildWsOptions, collectGroupLabels,
-  collectRecentWsChoices, normCwdKey, plainPreview, readCachedPreviews, readListViewPrefs, resolveBaseCwd,
-  sigOfSessionRows, tidyCwd, writeCachedPreviews, writeListViewPrefs, wsLeafName
+  collectRecentWsChoices, normCwdKey, plainPreview, readCachedBackends, readCachedPreviews,
+  readCachedSessionRows, readListViewPrefs,
+  resolveBaseCwd, sigOfSessionRows, tidyCwd, writeCachedBackends, writeCachedPreviews,
+  writeCachedSessionRows, writeListViewPrefs, wsLeafName
 } from './session/SessionModels';
 import { SessionTile } from './session/SessionTile';
 import { SessionHeaderBar } from './session/SessionHeaderBar';
@@ -114,6 +117,7 @@ export struct SessionList {
   private revealTimer: number = -1;
   private previewFlushTimer: number = -1;
   private backendsFlushTimer: number = -1;
+  private rowsFlushTimer: number = -1;
   private coldRevealInFlight: boolean = false;
 
   aboutToAppear(): void {
@@ -122,6 +126,8 @@ export struct SessionList {
     this.listState = prefs.listState;
     this.sortBy = prefs.sortBy;
     readCachedPreviews(this.previewTextMap, this.previewCountMap);
+    const memBackends: BackendInfo[] = Api.cachedBackends();
+    this.backends = memBackends.length > 0 ? memBackends : readCachedBackends([]);
 
     const age: number = Date.now() - this.api.cachedSessionsUpdatedAt();
     if (this.api.cachedSessionsUpdatedAt() > 0 && age < 8000) {
@@ -129,7 +135,16 @@ export struct SessionList {
       this.loading = false;
       this.triggerInitialReveal();
     } else {
-      void this.load(true);
+      const diskRows: SessionRow[] = readCachedSessionRows(Machines.activeId());
+      if (diskRows.length > 0) {
+        this.loadStart = Date.now();
+        this.applyFetchedRows(diskRows);
+        this.loading = false;
+        this.triggerInitialReveal();
+        void this.load(true);
+      } else {
+        void this.load(true);
+      }
     }
     void this.loadBackends();
 
@@ -168,6 +183,10 @@ export struct SessionList {
     if (this.backendsFlushTimer !== -1) {
       clearTimeout(this.backendsFlushTimer);
       this.backendsFlushTimer = -1;
+    }
+    if (this.rowsFlushTimer !== -1) {
+      clearTimeout(this.rowsFlushTimer);
+      this.rowsFlushTimer = -1;
     }
     AppStorage.setOrCreate('sheetOpen', false);
   }
@@ -210,7 +229,7 @@ export struct SessionList {
       void this.finishColdApply(this.api.cachedSessions(), false);
       return;
     }
-    this.applyFetchedRows(this.api.cachedSessions());
+    this.scheduleApplyFetchedAfterReveal(this.api.cachedSessions(), false);
     this.triggerInitialReveal();
   }
 
@@ -388,9 +407,33 @@ export struct SessionList {
     }
   }
 
+  private scheduleApplyFetchedAfterReveal(fetched: SessionRow[], clearSig: boolean): void {
+    const remain: number = this.revealFinishAt - Date.now();
+    if (remain <= 0) {
+      if (clearSig) {
+        this.rowSig = '';
+      }
+      this.applyFetchedRows(fetched);
+      return;
+    }
+    if (this.rowsFlushTimer !== -1) {
+      clearTimeout(this.rowsFlushTimer);
+    }
+    this.rowsFlushTimer = setTimeout(() => {
+      this.rowsFlushTimer = -1;
+      if (clearSig) {
+        this.rowSig = '';
+      }
+      this.applyFetchedRows(fetched);
+    }, remain + 28);
+  }
+
   private applyFetchedRows(fetched: SessionRow[]): void {
     const sig: string = sigOfSessionRows(fetched) + '|arch=' + (this.archivedView ? '1' : '0');
     this.allRows = fetched;
+    if (!this.archivedView && fetched.length > 0) {
+      writeCachedSessionRows(Machines.activeId(), fetched);
+    }
     if (sig === this.rowSig && !this.loading) {
       return;
     }
@@ -466,10 +509,7 @@ export struct SessionList {
       if (this.loading) {
         await this.finishColdApply(fetched, clearSig);
       } else {
-        if (clearSig) {
-          this.rowSig = '';
-        }
-        this.applyFetchedRows(fetched);
+        this.scheduleApplyFetchedAfterReveal(fetched, clearSig);
       }
     } catch (e) {
       if (gen !== this.loadGen) {
@@ -528,6 +568,7 @@ export struct SessionList {
 
   private applyBackendsList(list: BackendInfo[]): void {
     this.backends = list;
+    writeCachedBackends(list);
     if (this.backendFilter !== 'all') {
       const stillOn: boolean = list.some((b: BackendInfo): boolean => b.id === this.backendFilter && b.enabled);
       if (!stillOn) {
@@ -1352,7 +1393,7 @@ export struct SessionList {
     .width('100%')
     .height('100%')
     .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, ratio: number) => {
-      if (isVisible && ratio > 0.5 && !this.loading) {
+      if (isVisible && ratio > 0.5 && !this.loading && Date.now() - this.loadStart > 2200) {
         void this.load(false);
       }
     })

@@ -17,7 +17,13 @@ import {
 } from '../context-usage.ts'
 import type { ContextUsage, SessionStats } from '../projections.ts'
 import { clearExternalSessionMeta, getExternalSessionMeta, patchExternalSessionMeta } from '../state.ts'
-import { applyTaskToolCall, cloneTaskSteps, type TaskStep } from '../task-steps.ts'
+import {
+  applyTaskToolCall,
+  cloneTaskSteps,
+  settleTasksOnTurnEnd,
+  shouldResetTasksOnNewUserTurn,
+  type TaskStep,
+} from '../task-steps.ts'
 import type { ChatMessage, ToolTrace } from '../transcript.ts'
 import {
   killProcessTree,
@@ -221,6 +227,9 @@ function parseClaudeJsonl(filePath: string, fullHistory: boolean): ParsedClaudeF
       if (!title) title = txt.replace(/\s+/g, ' ').slice(0, 48)
       if (!preview) preview = txt.replace(/\s+/g, ' ').slice(0, 120)
       if (fullHistory) {
+        if (shouldResetTasksOnNewUserTurn(tasks)) {
+          tasks = []
+        }
         stats.turns += 1
         buckets.user += estimateTextTokens(txt)
         messages.push({
@@ -666,6 +675,11 @@ export class ClaudeBackend implements AgentBackend {
       }
     }
 
+    const isRunningNow = this.isRunning(rawId)
+    if (!isRunningNow && tasks.length > 0) {
+      tasks = settleTasksOnTurnEnd(tasks, true)
+    }
+
     const lim = opts?.limit && opts.limit > 0 ? opts.limit : all.length
     const start = Math.max(0, all.length - lim)
     return {
@@ -674,7 +688,7 @@ export class ClaudeBackend implements AgentBackend {
       hasMore: start > 0,
       model: model || undefined,
       cwd,
-      running: this.isRunning(rawId),
+      running: isRunningNow,
       asking: this.getAsk(rawId).pending !== null,
       tasks,
       context,
@@ -773,6 +787,10 @@ export class ClaudeBackend implements AgentBackend {
     }
     args.push(trimmed)
 
+    if (shouldResetTasksOnNewUserTurn(rt.tasks)) {
+      rt.tasks = []
+      this.emit(rawId, { type: 'tasks', tasks: [], running: true })
+    }
     rt.localMessages.push({
       seq: rt.localMessages.length + 1,
       role: 'user',
@@ -962,6 +980,10 @@ export class ClaudeBackend implements AgentBackend {
       const fp = this.locateSessionFile(rawId)
       if (fp) rt!.filePath = fp
       const hadErr = code !== 0 && code !== null && !accText
+      if (!hadErr && rt!.tasks.length > 0) {
+        rt!.tasks = settleTasksOnTurnEnd(rt!.tasks, true)
+        this.emit(rawId, { type: 'tasks', tasks: cloneTaskSteps(rt!.tasks), running: false })
+      }
       if (hadErr) {
         const hint = stderrText.trim().slice(0, 260) || `Claude Code 退出码 ${String(code)}`
         this.emit(rawId, { type: 'error', error: hint, running: false })

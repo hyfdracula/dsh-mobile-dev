@@ -5,7 +5,14 @@
  */
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
-import { applyTaskToolCall, cloneTaskSteps, parseTaskStepArray, type TaskStep } from '../task-steps.ts'
+import {
+  applyTaskToolCall,
+  cloneTaskSteps,
+  parseTaskStepArray,
+  settleTasksOnTurnEnd,
+  shouldResetTasksOnNewUserTurn,
+  type TaskStep,
+} from '../task-steps.ts'
 import type { ChatMessage, ToolTrace } from '../transcript.ts'
 import { AcpClient, type AcpPermissionRequest, type AcpSessionUpdate } from './acp-client.ts'
 import { probeCliVersion, validateWorkingDir, type ResolvedCli } from './process-util.ts'
@@ -259,6 +266,9 @@ export abstract class AcpSessionBackend implements AgentBackend {
       if (isReplay && last && last.role === 'user') {
         last.text += txt
       } else {
+        if (shouldResetTasksOnNewUserTurn(s.tasks)) {
+          s.tasks = []
+        }
         s.messages.push({
           seq: s.messages.length + 1,
           role: 'user',
@@ -718,6 +728,10 @@ export abstract class AcpSessionBackend implements AgentBackend {
       throw new Error('消息内容不能为空')
     }
 
+    if (shouldResetTasksOnNewUserTurn(cache.tasks)) {
+      cache.tasks = []
+      this.emit(rawId, { type: 'tasks', tasks: [], running: true })
+    }
     const runId = `${this.id}-${Date.now()}`
     cache.messages.push({
       seq: cache.messages.length + 1,
@@ -756,6 +770,10 @@ export abstract class AcpSessionBackend implements AgentBackend {
         cache.running = false
         cache.activeAssistant = null
         cache.updatedAt = Date.now()
+        if (cache.tasks.length > 0) {
+          cache.tasks = settleTasksOnTurnEnd(cache.tasks, true)
+          this.emit(rawId, { type: 'tasks', tasks: cloneTaskSteps(cache.tasks), running: false })
+        }
         this.emit(rawId, { type: 'done', running: false })
         this.emitNotify(rawId, 'done', 'completed')
       })

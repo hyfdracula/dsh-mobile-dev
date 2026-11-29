@@ -239,12 +239,15 @@ export struct PlanModeBanner {
         })
     }
     .width('100%')
-    .height(32)
+    .height(34)
     .padding({ left: 12, right: 6 })
     .margin({ bottom: 8 })
     .borderRadius(Tokens.rMd)
-    .backgroundColor(this.hdsOn ? Tokens.accentSoft : Tokens.surface)
-    .border({ width: this.hdsOn ? 0.5 : 1, color: this.hdsOn ? Tokens.accentGlass : Tokens.accent })
+    .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
+    .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
+    .border({ width: this.hdsOn ? 0.8 : 1, color: this.hdsOn ? Tokens.accentGlass : Tokens.accent })
+    .shadow(Mat.glassFloatShadow(this.hdsOn))
+    .clip(true)
     .alignItems(VerticalAlign.Center)
     .transition(Motion.panelTransition(this.motionMode))
   }
@@ -252,7 +255,8 @@ export struct PlanModeBanner {
 
 @Component
 export struct ScrollBottomFab {
-  @Prop bottomOffset: number = 120;
+  @Prop baseBottom: number = 26;
+  @Prop liftY: number = 0;
   onTap: () => void = () => {};
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = true;
@@ -278,7 +282,9 @@ export struct ScrollBottomFab {
     .backgroundEffect(Mat.glassEffect(this.hdsOn, false))
     .border(Mat.glassRimBorder(this.hdsOn))
     .shadow(Mat.glassFloatShadow(this.hdsOn))
-    .position({ right: 18, bottom: this.bottomOffset })
+    .position({ right: 18, bottom: this.baseBottom })
+    .translate({ y: -this.liftY })
+    .animation(Motion.kbSlotAnim(34, this.motionMode))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
     .transition(Motion.fabTransition(this.motionMode))
     .onClick(() => {

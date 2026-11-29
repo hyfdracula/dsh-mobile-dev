@@ -41,6 +41,18 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.2.3',
+    date: '2026-11-29',
+    channel: 'dev',
+    summary: '冷启动底色与首帧零跳变稳态化、键盘与气泡无限次物理耦合、任务步骤完结自动退场及底部堆栈依次弹簧跟随',
+    items: [
+      '补齐深色启动背景资源并在页面挂载前同步应用主题底色、顶栏加密徽标与智能体筛选栏缓存，消除冷启动细微闪烁与首帧下跳',
+      '重构聊天页软键盘与气泡物理耦合机制，改用零重排 Rosen GPU 位移配合滚动帧边界承接，连续任意次开合键盘均保持 1:1 紧密跟随',
+      '优化 DSH 与外部引擎任务步骤实时同步及回合收尾归档，全部完成后短暂展示绿色完成提示随即平滑收回，不再滞留遮挡输入区',
+      '为底部输入框、计划横幅、任务步骤卡、待发送抽屉与沉底悬浮按钮接入方向感知的依次排排队弹簧跟随及抽屉行级联入列动效'
+    ]
+  },
+  {
     version: 'v3.2.2',
     date: '2026-11-29',
     channel: 'dev',

@@ -226,6 +226,31 @@ export class Motion {
     return Motion.baseElastic();
   }
 
+  /**
+   * 底部堆栈（输入框 / 计划横幅 / 任务步骤 / 待发抽屉 / 沉底按钮 / 消息气泡）依次排排队跟随弹簧参数：
+   * 灵动档采用统一欠阻尼物理弹簧 unifiedElastic 按错峰毫秒级联起播，经典档采用零过冲利落短弹簧。
+   */
+  static kbSlotAnim(delayMs: number = 0, mode?: string): AnimateParam {
+    const d: number = delayMs > 0 ? Math.round(delayMs) : 0;
+    if (!Motion.isFlagship(mode)) {
+      if (d > 0) {
+        const classicDelayed: AnimateParam = { delay: d, curve: Motion.springPhysics };
+        return classicDelayed;
+      }
+      return Motion.flagshipSpring();
+    }
+    return Motion.baseElastic(d);
+  }
+
+  /**
+   * 列表行 / 步骤项 / 排队消息 one-by-one 依次入列弹簧动画参数（最多前 12 项阶梯错拍，避免长列表拖沓）。
+   */
+  static oneByOneAnim(idx: number, mode?: string, stepMs: number = 34, baseDelayMs: number = 12): AnimateParam {
+    const clampedIdx: number = idx < 0 ? 0 : (idx > 11 ? 11 : idx);
+    const delay: number = baseDelayMs + clampedIdx * stepMs;
+    return Motion.kbSlotAnim(delay, mode);
+  }
+
   /** 键盘推动消息气泡列表上移/回落的跟随曲线（与顶部控件 unifiedElastic 严格同曲线） */
   static kbListFollowCurve(_mode: string): ICurve {
     return Motion.unifiedElasticScroll;

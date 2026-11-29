@@ -19,7 +19,28 @@ export struct TaskStepsCard {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
 
   @State private expanded: boolean = false;
+  @State private stepsEntered: boolean = true;
   @State private chevronTrigger: number = -1;
+  private enterTimer: number = -1;
+
+  aboutToDisappear(): void {
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
+  }
+
+  private triggerStepsCascade(): void {
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
+    this.stepsEntered = false;
+    this.enterTimer = setTimeout(() => {
+      this.enterTimer = -1;
+      this.stepsEntered = true;
+    }, 16);
+  }
 
   private doneCount(): number {
     let n: number = 0;
@@ -189,14 +210,26 @@ export struct TaskStepsCard {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
 
-        Text(String(this.doneCount()) + '/' + String(this.tasks.length))
-          .fontSize(11.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.badgeInk())
-          .backgroundColor(this.badgeBg())
-          .borderRadius(Tokens.rPill)
-          .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-          .margin({ left: 8 })
+        Row({ space: 1 }) {
+          Text(String(this.doneCount()))
+            .fontSize(11.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.badgeInk())
+            .contentTransition(this.doneCount() > 0 ? Motion.numTransition(this.motionMode) : undefined)
+          Text('/')
+            .fontSize(11.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.badgeInk())
+          Text(String(this.tasks.length))
+            .fontSize(11.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.badgeInk())
+            .contentTransition(this.tasks.length > 0 ? Motion.numTransition(this.motionMode) : undefined)
+        }
+        .backgroundColor(this.badgeBg())
+        .borderRadius(Tokens.rPill)
+        .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+        .margin({ left: 8 })
 
         if (Motion.isVivid(this.motionMode)) {
           SymbolGlyph(this.expanded ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right'))
@@ -218,12 +251,19 @@ export struct TaskStepsCard {
       .accessibilityText(this.expanded ? '收起任务步骤列表' : '展开任务步骤列表')
       .onClick(() => {
         Haptics.tap();
+        const nextExpanded: boolean = !this.expanded;
+        if (nextExpanded) {
+          this.stepsEntered = false;
+        }
         if (Motion.isVivid(this.motionMode)) {
           this.chevronTrigger += 1;
         }
-        this.getUIContext().animateTo(Motion.moveOpts(this.motionMode), () => {
-          this.expanded = !this.expanded;
+        this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
+          this.expanded = nextExpanded;
         });
+        if (nextExpanded) {
+          this.triggerStepsCascade();
+        }
       })
 
       // 2vp 极细进度轨道
@@ -239,7 +279,7 @@ export struct TaskStepsCard {
       .backgroundColor(Tokens.lineSoft)
       .alignItems(VerticalAlign.Center)
 
-      // 展开列表：限高 224vp 独立滚动，不遮挡消息流
+      // 展开列表：限高 224vp 独立滚动，支持步骤 one-by-one 依次入列
       if (this.expanded) {
         Scroll() {
           Column({ space: 8 }) {
@@ -312,6 +352,11 @@ export struct TaskStepsCard {
               }
               .width('100%')
               .alignItems(VerticalAlign.Top)
+              .animation(null)
+              .opacity(this.stepsEntered ? 1 : 0)
+              .animation(this.stepsEntered ? Motion.oneByOneAnim(idx, this.motionMode, 28, 10) : null)
+              .translate({ y: this.stepsEntered ? 0 : 10 })
+              .animation(this.stepsEntered ? Motion.oneByOneAnim(idx, this.motionMode, 28, 10) : null)
             }, (item: TaskStep, idx: number) =>
               item.id + '_' + item.status + '_' + item.title + '_' + String(idx))
           }
@@ -323,7 +368,7 @@ export struct TaskStepsCard {
         .constraintSize({ maxHeight: 224 })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
-        .transition(TransitionEffect.OPACITY.animation({ duration: Motion.fade, curve: Motion.std }))
+        .transition(Motion.panelTransition(this.motionMode))
       }
     }
     .width('100%')

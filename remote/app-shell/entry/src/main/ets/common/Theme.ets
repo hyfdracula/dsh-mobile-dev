@@ -1,4 +1,5 @@
 import { ConfigurationConstant } from '@kit.AbilityKit';
+import { window } from '@kit.ArkUI';
 import { AppCtx } from './AppCtx';
 import { Mat } from './Mat';
 import { SafeArea } from './SafeArea';
@@ -74,13 +75,23 @@ export function applyTheme(modeIn: string, systemDarkIn: boolean): void {
     console.info('DSH_THEME colorMode skipped: ' + JSON.stringify(e));
   }
 
+  const prevDark: boolean | undefined = AppStorage.get<boolean>('themeDark');
   const dark: boolean = resolveDark(mode, effectiveSysDark);
   Tokens.applyDark(dark);
   Mat.invalidate();
   SafeArea.syncSystemBar(dark, Tokens.bg);
   AppStorage.setOrCreate('themeBg', Tokens.bg);
   AppStorage.setOrCreate('themeDark', dark);
-  const rev: number = AppStorage.get<number>('themeRev') ?? 0;
-  AppStorage.setOrCreate('themeRev', rev + 1);
+  try {
+    const win: window.Window | null = AppCtx.windowOrNull();
+    if (win !== null) {
+      win.setWindowBackgroundColor(Tokens.bg);
+    }
+  } catch (_e) {
+  }
+  if (prevDark !== undefined && prevDark !== dark) {
+    const rev: number = AppStorage.get<number>('themeRev') ?? 0;
+    AppStorage.setOrCreate('themeRev', rev + 1);
+  }
   console.info('DSH_THEME mode=' + mode + ' systemDark=' + effectiveSysDark + ' dark=' + dark);
 }

@@ -32,6 +32,8 @@ import {
   cloneTaskSteps,
   parseChecklistMarkdown,
   parseTaskStepArray,
+  settleTasksOnTurnEnd,
+  shouldResetTasksOnNewUserTurn,
   type TaskStep,
 } from '../task-steps.ts'
 import type { ChatMessage, ToolTrace } from '../transcript.ts'
@@ -218,6 +220,9 @@ function mapTurnsToMessages(
         curAssistant = null
         const txt = extractTextFromContent(item.content) || (typeof item.text === 'string' ? item.text : '')
         if (txt.trim() !== '') {
+          if (shouldResetTasksOnNewUserTurn(tasks)) {
+            tasks = []
+          }
           turnsCount += 1
           buckets.user += estimateTextTokens(txt)
           out.push({
@@ -884,7 +889,7 @@ export class CodexBackend implements AgentBackend {
     if (this.initPromise) return this.initPromise
     this.initPromise = this.rawRequest(
       'initialize',
-      { clientInfo: { name: 'dsh-mobile', version: '3.2.2' } },
+      { clientInfo: { name: 'dsh-mobile', version: '3.2.3' } },
       15_000,
     )
       .then(() => {
@@ -1033,6 +1038,10 @@ export class CodexBackend implements AgentBackend {
 
     if (msg.method === 'turn/started') {
       const turn = params.turn as Record<string, unknown> | undefined
+      if (shouldResetTasksOnNewUserTurn(s.tasks)) {
+        s.tasks = []
+        this.emit(threadId, { type: 'tasks', tasks: [], running: true })
+      }
       s.running = true
       s.activeTurnId = typeof turn?.id === 'string' ? turn.id : (typeof params.turnId === 'string' ? params.turnId : '')
       s.liveAssistant = null
@@ -1182,6 +1191,11 @@ export class CodexBackend implements AgentBackend {
       const turn = params.turn as Record<string, unknown> | undefined
       const errObj = turn?.error as Record<string, unknown> | undefined
       const hasErr = Boolean(errObj && typeof errObj.message === 'string' && errObj.message.trim() !== '')
+      if (!hasErr && s.tasks.length > 0) {
+        const settled = settleTasksOnTurnEnd(s.tasks, true)
+        s.tasks = settled
+        this.emit(threadId, { type: 'tasks', tasks: cloneTaskSteps(s.tasks), running: false })
+      }
       if (hasErr) {
         this.emit(threadId, { type: 'error', error: String(errObj!.message), running: false })
       }

@@ -36,7 +36,7 @@ import {
 } from '../projections.ts'
 import { hashText, record } from '../state.ts'
 import { buildContextUsage, type ContextRawBuckets } from '../context-usage.ts'
-import { taskStepsFingerprint, type TaskStep } from '../task-steps.ts'
+import { normalizeTaskStatus, settleTasksOnTurnEnd, taskStepsFingerprint, type TaskStep } from '../task-steps.ts'
 import {
   applyCompactMode,
   findSessionFile,
@@ -299,10 +299,32 @@ export function createSessionRoutes(deps: SessionRouteDeps): SessionRoutesBundle
               running = row.running === true
               context = row.context ?? deps.deepContext(sessionId)
               projectedPlan = row.plan
+              if (row.liveTasks && row.liveTasks.length > 0 && (running || tasks.length === 0)) {
+                tasks = row.liveTasks
+              } else if (tasks.length === 0 && row.agents.tasks.length > 0) {
+                tasks = row.agents.tasks
+                  .filter((t) => t.status !== 'deleted' && t.subject.trim() !== '')
+                  .map((t, idx) => ({
+                    id: t.id || `team-${String(idx + 1)}`,
+                    title: t.subject.trim(),
+                    status: normalizeTaskStatus(t.status),
+                    ...(t.owner ? { detail: `负责: ${t.owner}` } : {}),
+                  }))
+              }
             }
           } catch {
             // keep defaults
           }
+        }
+        if (
+          !running
+          && lastErr === null
+          && lastTurn !== 'cancelled'
+          && lastTurn !== 'interrupted'
+          && lastTurn !== 'aborted'
+          && lastTurn !== 'error'
+        ) {
+          tasks = settleTasksOnTurnEnd(tasks, true)
         }
         if (context !== null && histBuckets !== null) {
           context = buildContextUsage(context.used, histModel, histBuckets, context.window) ?? context
@@ -381,7 +403,7 @@ export function createSessionRoutes(deps: SessionRouteDeps): SessionRoutesBundle
 
     const pollTimer = setInterval(() => {
       void pushIfChanged(false)
-    }, 450)
+    }, 220)
 
     const pingTimer = setInterval(() => {
       writeSse(': ping\n\n')
@@ -637,11 +659,34 @@ export function createSessionRoutes(deps: SessionRouteDeps): SessionRoutesBundle
             context = row.context
             projectedPlan = row.plan
             if (context === null) context = deps.deepContext(sessionId)
+            if (row.liveTasks && row.liveTasks.length > 0 && (running || tasks.length === 0)) {
+              tasks.splice(0, tasks.length, ...row.liveTasks)
+            } else if (tasks.length === 0 && row.agents.tasks.length > 0) {
+              const liveTeam = row.agents.tasks
+                .filter((t) => t.status !== 'deleted' && t.subject.trim() !== '')
+                .map((t, idx) => ({
+                  id: t.id || `team-${String(idx + 1)}`,
+                  title: t.subject.trim(),
+                  status: normalizeTaskStatus(t.status),
+                  ...(t.owner ? { detail: `负责: ${t.owner}` } : {}),
+                }))
+              tasks.splice(0, tasks.length, ...liveTeam)
+            }
           }
         } catch {
           // keep event-derived fallback
         }
       }
+      const outTasks = (
+        !running
+        && lastErr === null
+        && lastTurn !== 'cancelled'
+        && lastTurn !== 'interrupted'
+        && lastTurn !== 'aborted'
+        && lastTurn !== 'error'
+      )
+        ? settleTasksOnTurnEnd(tasks, true)
+        : tasks
       if (context !== null) {
         context = buildContextUsage(context.used, contextModel, contextBuckets, context.window) ?? context
       } else if (histContext !== null) {
@@ -669,7 +714,7 @@ export function createSessionRoutes(deps: SessionRouteDeps): SessionRoutesBundle
         running,
         queue: await hostQueueView(ctl, sessionId),
         questions: deps.askBridge.pendingAsks(listed, sessionId),
-        tasks,
+        tasks: outTasks,
       })
       return true
     }
@@ -1681,35 +1726,81 @@ export function createSessionRoutes(deps: SessionRouteDeps): SessionRoutesBundle
           send(res, 400, { error: 'active 必须是布尔值' })
           return true
         }
-        const planSvc = deps.service('planMode')
-        if (planSvc === null || typeof planSvc.set !== 'function') {
-          send(res, 503, { error: 'planMode 服务不可用' })
-          return true
-        }
-        const agent = await resolveLiveAgent(sid)
-        if (agent === null || agent === undefined) {
-          send(res, 404, { error: `找不到目标会话 ${sid}` })
-          return true
-        }
-        const rawRes: unknown = await Promise.resolve(planSvc.set(agent, body.active))
-        let state: PlanState = { active: body.active, pending: false }
-        if (typeof planSvc.get === 'function') {
-          try {
-            const got = await Promise.resolve(planSvc.get(agent))
-            if (got !== null && got !== undefined) state = normalizePlanValue(got)
-          } catch {
-            // keep fallback
+        const ctl = deps.controller()
+        const planSvc = deps.service('planMode') ?? deps.service('plan')
+        if (planSvc !== null && typeof planSvc.set === 'function') {
+          const agent = await resolveLiveAgent(sid)
+          if (agent === null || agent === undefined) {
+            send(res, 404, { error: `找不到目标会话 ${sid}` })
+            return true
           }
-        } else if (rawRes !== null && typeof rawRes === 'object') {
-          state = normalizePlanValue(rawRes)
+          const rawRes: unknown = await Promise.resolve(planSvc.set(agent, body.active))
+          let state: PlanState = { active: body.active, pending: false }
+          if (typeof planSvc.get === 'function') {
+            try {
+              const got = await Promise.resolve(planSvc.get(agent))
+              if (got !== null && got !== undefined) state = normalizePlanValue(got)
+            } catch {
+              // keep fallback
+            }
+          } else if (rawRes !== null && typeof rawRes === 'object') {
+            state = normalizePlanValue(rawRes)
+          }
+          const status = typeof rawRes === 'string'
+            ? rawRes
+            : (rawRes !== null && typeof rawRes === 'object' && typeof (rawRes as Record<string, unknown>).status === 'string')
+              ? String((rawRes as Record<string, unknown>).status)
+              : (state.active ? 'active' : 'inactive')
+          await record(deps.logFile, `200 POST plan session=${sid} active=${String(state.active)}`)
+          send(res, 200, { ok: true, active: state.active, pending: state.pending, status })
+          return true
         }
-        const status = typeof rawRes === 'string'
-          ? rawRes
-          : (rawRes !== null && typeof rawRes === 'object' && typeof (rawRes as Record<string, unknown>).status === 'string')
-            ? String((rawRes as Record<string, unknown>).status)
-            : (state.active ? 'active' : 'inactive')
-        await record(deps.logFile, `200 POST plan session=${sid} active=${String(state.active)}`)
-        send(res, 200, { ok: true, active: state.active, pending: state.pending, status })
+
+        // 回退 1：部分 DSH 版本将 setPlan / setPlanMode 挂在 sessionController 上
+        if (ctl && (typeof ctl.setPlan === 'function' || typeof ctl.setPlanMode === 'function')) {
+          const fn = typeof ctl.setPlan === 'function' ? ctl.setPlan.bind(ctl) : ctl.setPlanMode.bind(ctl)
+          await Promise.resolve(fn({ sessionId: sid, active: body.active }, AbortSignal.timeout(10000)))
+          const afterCtl = await readPlanState(sid, undefined, true)
+          const activeNow = afterCtl.active === body.active ? afterCtl.active : body.active
+          await record(deps.logFile, `200 POST plan(ctl) session=${sid} active=${String(activeNow)}`)
+          send(res, 200, { ok: true, active: activeNow, pending: afterCtl.pending, status: activeNow ? 'active' : 'inactive' })
+          return true
+        }
+
+        // 回退 2：通过宿主 commands 服务执行 `/plan`（进入）与 `/plan off`（退出）
+        const commandsSvc = deps.service('commands')
+        const agent = await resolveLiveAgent(sid)
+        if (commandsSvc !== null && typeof commandsSvc.execute === 'function' && agent !== null && agent !== undefined) {
+          const before = await readPlanState(sid, undefined, true)
+          let cmdFailed = false
+          if (before.active !== body.active) {
+            const cmdLine = body.active ? '/plan' : '/plan off'
+            const execRes = await Promise.resolve(
+              commandsSvc.execute(agent, cmdLine, [], AbortSignal.timeout(15000)),
+            ) as Record<string, unknown> | null | undefined
+            const inner = (execRes?.result !== null && typeof execRes?.result === 'object'
+              ? execRes.result
+              : execRes ?? {}) as Record<string, unknown>
+            if (inner.kind === 'error') {
+              cmdFailed = true
+            }
+            await new Promise((r) => setTimeout(r, 45))
+          }
+          const afterCmd = await readPlanState(sid, undefined, true)
+          const finalActive = cmdFailed
+            ? before.active
+            : (afterCmd.active !== before.active ? afterCmd.active : body.active)
+          await record(deps.logFile, `200 POST plan(cmd) session=${sid} active=${String(finalActive)}`)
+          send(res, 200, {
+            ok: true,
+            active: finalActive,
+            pending: afterCmd.pending,
+            status: finalActive ? 'active' : 'inactive',
+          })
+          return true
+        }
+
+        send(res, 503, { error: 'planMode 服务不可用' })
         return true
       }
       send(res, 405, { error: 'method must be GET or POST' })

@@ -1,0 +1,224 @@
+# Agent Mobile 开发架构、视觉动效规范与工程避坑指南
+
+本文档面向所有参与或接手 **Agent Mobile** 项目的开发者与 AI 编码智能体。阅读本文档即可完整掌握项目的核心目标、全栈架构、视觉与物理动效语言、编码铁律、历史高频深坑以及构建发版规程。
+
+> 版本进度与近期变更流水请参阅根目录 [HANDOFF.md](../HANDOFF.md)；本文档聚焦长期稳定的工程设计与避坑准则。
+
+---
+
+## 1. 项目定位与产品哲学
+
+### 1.1 我们解决什么问题
+**Agent Mobile（应用展示名：Agent远程控制台，包名：`com.agent.mobile`）** 是一套原生 HarmonyOS 6 移动端远程控制中心与桌面端多智能体统一网关系统。它让开发者离开电脑桌后，依然可以在手机上以 120fps 原生体验随时查看、操控、审批并接力电脑上正在运行的各类 AI 编程智能体：
+
+- **原生宿主引擎**：DeepSeek Harness（DSH，含长期目标 Goal、计划模式 Plan、AgentTeams 多智能体协作、排队/插队发件箱、预设与权限档位）。
+- **四大内置外部引擎**：Antigravity、Codex、Claude Code、OpenCode（支持桌面端与手机端历史会话双向同步、流式思考与工具轨迹、任务步骤清单、上下文窗口分类统计、全生命周期会话管理及配套 Hook 远程高危审批）。
+- **任意自定义 ACP 引擎**：支持通过标准 Agent Client Protocol（JSON-RPC 2.0 over stdio）热插拔挂载 Gemini CLI、Qwen Code、Goose、Kimi CLI 等任意命令行智能体。
+
+### 1.2 核心设计原则
+1. **小白零门槛连接**：首次使用严格收敛为「电脑端准备 -> 扫一扫或粘贴一次性连接令牌」两步流；5 分钟一次性 `dshmobile://pair?...` 令牌同时携带局域网地址与外网加密参数，自动并发探测择优，严禁把局域网/公网切换心智抛给普通用户。
+2. **原生鸿蒙 6 旗舰质感**：拒绝生硬 Web 套壳感，全面采用 HarmonyOS 6 液态玻璃折射层级与欠阻尼物理弹簧曲线，每一处弹出、收回、键盘推起与列表展开均保持统一物理节奏。
+3. **绝对不阻塞桌面端（Fail-Open）**：所有注入到外部 CLI/IDE 的配套桥接插件（Hook）必须无损合并用户原有配置；当网关未启动、手机离线或审批超时，必须自动放行或优雅降级，绝不卡死桌面端正常工作流。
+4. **隐私安全与开源合规**：外网通道强制启用 `Noise_IK`（X25519 + ChaCha20-Poly1305）端到端加密；HMS Push Kit 严格在用户同意隐私政策后才初始化取 Token；全栈遵循 **Apache-2.0** 协议原创实现，严禁抄录任何 GPL 代码。
+
+---
+
+## 2. 系统总体架构与数据流
+
+```text
++-------------------------------------------------------------------+
+|  HarmonyOS 6 Client (app-shell / ArkTS API 26)                    |
+|  - HdsNavigation + HdsTabs + Dual Skin (Mat.ets) + Motion.ets     |
+|  - LAN Direct HTTP/SSE  <--->  WAN Noise_IK E2EE (/api/e2ee)      |
++---------------------------------+---------------------------------+
+                                  |
+                                  v
++-------------------------------------------------------------------+
+|  Desktop Gateway Plugin (gateway / dsh-mobile-connect, Port 8901) |
+|  - Cordis plugin inside DeepSeek Harness desktop runtime          |
+|  - sessionRoutes (DSH native Zstd transcript + live projections)  |
+|  - backendRoutes + BackendRegistry (Antigravity / Codex / Claude /|
+|    OpenCode / Custom ACP)                                         |
+|  - BridgeBus (127.0.0.1 loopback + bridge-secret.key auth)        |
+|  - NotifyMonitor ---> Cloudflare Worker Push Relay (HMS Push Kit) |
++---------------------------------+---------------------------------+
+                                  |
+                                  v
++-------------------------------------------------------------------+
+|  Cloudflare Worker (feedback-worker / D1 + R2)                    |
+|  - Online Bug Feedback & Admin Console API                        |
+|  - Privacy-safe HMS Push Relay (stores SHA-256 binding digest)    |
++-------------------------------------------------------------------+
+```
+
+### 2.1 三大子工程职责
+| 目录 | 技术栈 | 核心职责 |
+| :--- | :--- | :--- |
+| `app-shell/` | HarmonyOS 6 / API 26 ArkTS | 手机/折叠屏客户端：会话流、聊天页、多引擎面板、工作区文件/Git/终端查看器、配对与诊断、Push 接收 |
+| `gateway/` | TypeScript / Node.js (ESM) | 电脑端 DSH 插件（npm 包名 `dsh-mobile-connect`）：REST + SSE 网关、Noise_IK 加密层、5+N 多引擎驱动、桌面端 React 设置面板（`src/client/`）、本地 Bridge 总线与配套 Hook 安装器 |
+| `feedback-worker/` | Cloudflare Worker + D1 + R2 | 在线用户反馈收集与附件存储、HMS Push Kit 服务端签名鉴权中继 |
+| `scripts/` | PowerShell | 本地网关热重启（`restart-now.ps1`）、开发子仓自动双推与脱敏扫描（`push-dev.ps1`） |
+
+### 2.2 多引擎适配机制一览
+| 引擎 ID | 发现与历史读取方式 | 实时执行与管理通道 | 配套增强桥接（可选） |
+| :--- | :--- | :--- | :--- |
+| `dsh` | 增量解压 `~/.dsh/sessions/**/session.v4.jsonl.zstd` + `ctl.list()` 内存投影 | DSH `sessionController` 原生接口 + `220ms` SSE 增量推送 | 原生内置，无需外部 Hook |
+| `antigravity` | 增量读取 `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl` + 只读 SQLite `conversations/<id>.db` + `annotations/*.pbtxt` | `agy acp --app-data-dir antigravity --dangerously-skip-permissions` + 官方 `ConversationService`（回退 `.pbtxt`） | `~/.gemini/config/plugins/agent-mobile-bridge/`（上报 `LS_ADDRESS`/`CSRF` 与工具事件） |
+| `codex` | `thread/list`（含已归档）+ `thread/read` + rollout token 统计 | 优先池化复用 `codex --enable codex_hooks app-server --listen ws://127.0.0.1:0 --ws-auth capability-token`（`/healthz` 探活，回退 `stdio`） | `~/.codex/hooks.json` 无损合并（实时事件 + 手机远程审批） |
+| `claude` | 扫描 `~/.claude/projects/**/*.jsonl`（按 `mtime:size` 缓存摘要）+ `externalSessionMeta` | `claude -p --output-format stream-json --verbose --include-partial-messages --resume <id>` | `~/.claude/settings.json` 无损合并 `hooks`（桌面终端同步 + 远程审批） |
+| `opencode` | 优先调 `opencode serve` REST `/session`，回退 CLI/ACP | 按需拉起复用 `opencode serve --port 0 --hostname 127.0.0.1 --pure`（Basic 随机密码 + 15 分钟空闲回收，回退 ACP） | `~/.config/opencode/plugins/agent-mobile-bridge.js`（兼容 v1/v2 插件签名） |
+| 自定义 ACP | ACP `session/list` + `session/load` 串行队列 | `custom-acp-backend.ts` 通用 JSON-RPC 2.0 over stdio | 视具体 CLI 而定 |
+
+---
+
+## 3. 视觉设计语言与 UI 规范
+
+### 3.1 零 Emoji 铁律
+- **全仓库硬性禁令**：所有 ArkTS/TS/TSX 源码、UI 界面文案、Toast 提示、代码注释、日志、Git 提交信息、Release Notes 与工程文档中**严禁出现任何 Emoji 或 Unicode 装饰符号（`U+2600..U+27BF` 及代理对表情）**。
+- 图标统一使用 HarmonyOS 系统矢量符号 `SymbolGlyph($r('sys.symbol.xxx'))` 或 `entry/src/main/resources/base/media/ic_*.svg` 纯矢量资源。
+
+### 3.2 双皮肤材质体系（`Mat.ets` + `Tokens.ets`）
+应用支持实时零重启切换两套皮肤，所有新增组件必须同时适配深色/浅色主题与双皮肤：
+1. **沉浸光感（`hdsOn = true`，默认）**：
+   - 深色主背景 `#0A0C10`，浅色主背景 `#E9EDF4`；品牌强调色深色 `#5B8CFF`、浅色 `#2F6BFF`。
+   - 顶栏与底栏在系统白名单容器内使用 `ImmersiveMaterial`（会话/对话顶栏胶囊统一 `ULTRA_THIN`）；弹窗与半模态统一走 `Mat.popupOpts` / `Mat.sheetOpts`（`THIN`）。
+   - 页面正文上方的悬浮层（聊天输入框、任务步骤卡、待发送抽屉、沉底按钮、多选栏）统一使用 Rosen GPU 实时背景模糊：`Mat.composerGlassEffect`（输入框高通透玻璃）与 `Mat.glassEffect` + `Mat.glassRimBorder` + `Mat.glassFloatShadow`。
+2. **经典实色（`hdsOn = false`）**：
+   - 零背景模糊，退回高对比度实色表面 `Tokens.surface` / `Tokens.surface2` + `1px` `Tokens.line` 清晰边框。
+
+### 3.3 页面与组件版式准则
+- **设置与二级管理页**：统一采用**独立单条圆角卡片**（圆角 `Tokens.rRow = 16vp`、行间距 `space: 9vp`、`Mat.rowShadow`、**严禁组内画 `Divider` 分割线**）。行首图标统一使用 `CardIcon`（`24x24vp` 槽位、`22vp` 实心纯品牌蓝字形、无彩色底块、距卡左内边距 `16vp` 对齐）。
+- **选择器交互**：多选一配置项（深浅模式、交互动效、字号、连接策略等）一律使用锚点悬浮下拉卡 `PopupPicker`，不再使用横向分段滑块。
+- **路由层级**：普通二级/三级页面一律接入原生 `Navigation` + `HdsNavDestination` 右推路由；仅「隐私政策 / 用户协议 / 开源许可」与「外网访问配置向导」保留为底部悬浮阅读卡。
+- **对话流气泡**：短用户消息按内容自适应短气泡，长消息自动换行；气泡正文保持纯净中性色（不把普通正文染成蓝色）；AI 流光 `AiFlowGlow`（5 套同色系水波纹变体按轮次轮换）**仅挂载在底部输入框上**，思考气泡 `TypingBubble` 不叠加流光；宽屏/折叠屏对话流与输入区统一居中限宽 `760vp`。
+
+---
+
+## 4. 物理动效规范（`Motion.ets`）
+
+应用提供「灵动 `vivid`（默认）」与「经典 `classic`」双档实时切换，所有动画参数必须从 `Motion.ets` 取用，禁止在业务组件手写散乱曲线：
+
+1. **全站统一欠阻尼物理弹簧**：
+   - 核心空间弹性曲线统一为 `Motion.unifiedElastic = curves.springMotion(0.44, 0.82)`（容器形变与短交互使用利落短弹簧 `Motion.springPhysics = curves.springMotion(0.34, 0.88)`，轻快弹层使用 `Motion.springSnappy = curves.springMotion(0.24, 0.84)`）。
+2. **顶栏横扫与卡片按空间距离绽放（灵动档）**：
+   - 顶栏控件不缩放，按右向左阶梯延迟横扫滑入（`HEADER_DELAY_*` + `unifiedElastic`）。
+   - 页内卡片通过 `BloomWaveTracker` 记录真实纵向中心坐标，按每 `vp` 距离动态换算错峰起播延时，执行**纯中心等比绽放**（`scale: 0.04 -> 1.0`，不叠加纵向位移），卡片内 `CardIcon` 滞后 `64ms` 放大显形并错拍 `24ms` 完成 `+180° -> 0°` 欠阻尼旋正回弹。
+3. **聊天页软键盘物理耦合与底部堆栈 `one by one` 排排队动效**：
+   - **气泡无限次物理耦合**：`ChatPage` 的 `List` 底部占位高度固定使用静息安全边距 `padForKb(0)`（绝不随键盘高度变化触发列表重排），聊天气泡通过 Rosen GPU `.translate({ y: -this.kbVisualLift })` 跟随键盘升降，并配合 `List.onScrollFrameBegin` 在键盘展开态平滑消费顶部下拉/底部上推余量，确保连续点击输入框与收起键盘任意多次均 1:1 物理耦合、零锚点丢失、零累积漂移。
+   - **底部堆栈方向感知依次跟随（`one by one`）**：底部从上到下依次为 `沉底按钮 ScrollBottomFab -> 待发送抽屉 PendingBoard -> 任务步骤卡 TaskStepsCard -> 计划模式横幅 PlanModeBanner -> 输入框 Composer`。键盘弹起上推时，上层先行避让、下层紧随推进（`0ms -> 10ms -> 18ms -> 34ms -> 48ms -> 60ms`）；键盘收起回落时，下层先行归位、上层依次轻落（`0ms -> 16ms -> 32ms -> 48ms -> 58ms -> 72ms`），全程零卡片重叠且任意半途帧可平滑打断反向。
+   - **容器显隐与队列行级联**：切换计划模式、更新待发队列/附件、自动收起已完成任务步骤均须包裹在 `animateTo(Motion.flagshipSpring(), ...)` 中；`ScrollBottomFab` 固定 `baseBottom` 并通过 `.translate({ y: -liftY }).animation(Motion.kbSlotAnim(34))` 自动弹性跟随堆栈高度变化；展开 `PendingBoard` 或 `TaskStepsCard` 时，内部行项通过 `Motion.oneByOneAnim(idx, ...)` 依次错拍入列。
+
+---
+
+## 5. 血泪避坑录（必读）
+
+### 5.1 HarmonyOS 6 / ArkTS 十大深坑
+
+1. **`systemMaterial(ImmersiveMaterial)` 作用域白名单坑**
+   - **现象**：在普通 `Column` / `Stack` / 自定义浮层上调用 `.systemMaterial(...)` 完全无模糊、变成透明底或死黑块。
+   - **根因与解法**：HarmonyOS 6 原生 `ImmersiveMaterial` 仅在 `HdsNavigation.titleBar`、`HdsTabs` 底栏、`bindPopup`、`bindSheet` 及系统弹窗作用域内由系统合成器激活；作用域外的页面悬浮控件（输入框、沉底键、任务步骤卡、待发抽屉等）**必须**改用 `.backgroundEffect(Mat.glassEffect(...))`。
+
+2. **冷启动微闪与首帧布局跳变五连坑**
+   - **现象**：深色模式下冷启动瞬间闪白/灰底，或进入首页 100~300ms 后整个会话列表向下猛跳一截。
+   - **根因与解法**：
+     - 必须同时提供 `resources/base/element/color.json`（`#E9EDF4`）与 `resources/dark/element/color.json`（`#0A0C10`）中的 `start_window_background`；
+     - `EntryAbility.onWindowStageCreate` 必须在 `windowStage.loadContent('pages/Index')` **之前**通过 `preferences.getPreferencesSync` 同步读取保存的主题并调用 `applyTheme(...)` 与 `win.setWindowBackgroundColor(Tokens.bg)`；
+     - `Theme.applyTheme` 仅在 `prevDark !== undefined && prevDark !== dark` 时才递增 `themeRev`，禁止在冷启动首帧无故递增 `themeRev` 导致 `Index.ets` 的 `ForEach([this.themeRev])` 卸载重挂整棵首页树；
+     - 首屏顶栏加密状态（`linkEncrypted`）与会话列表智能体筛选栏（`dsh_mobile_previews` 中的 `cached_backends_v1`）必须在首帧同步水合，杜绝异步返回后插入 `42vp` 筛选条把列表整体往下顶。
+
+3. **软键盘双重避让与 `isAtEnd()` 竞态毒化坑**
+   - **现象**：键盘弹出时输入框飞到屏幕上半截，或气泡只在第一次点输入框时跟随、第二次起彻底卡死在底部。
+   - **根因与解法**：进入 `ChatPage` 必须通过 `SafeArea.holdKeyboardNone` 引用计数令牌锁死 `KeyboardAvoidMode.NONE` 并用 `clampKeyboardByContainer` 校验窗口几何；严禁通过动态缩放 `List` 底部 Spacer 高度加延时定时器同帧读取 `scroller.isAtEnd()`（ArkUI 尚未完成重排会返回旧高度的 `false` 永久毒化 `atBottom`），统一走固定底部占位 + GPU `kbVisualLift` 方案。
+
+4. **`NumericTextTransition` 崩溃与乱码坑**
+   - **现象**：带百分号、斜杠、中文单位或 `0`/负数的 `Text` 绑定 `contentTransition(Motion.numTransition(...))` 导致渲染异常或崩溃。
+   - **根因与解法**：`NumericTextTransition` **仅允许绑定在纯正整数（`> 0` 纯阿拉伯数字字符串）的独立 `Text` 节点上**；如 `3/5` 或 `68%` 必须拆成 `[Text('3').contentTransition(...), Text('/'), Text('5').contentTransition(...)]`。
+
+5. **ArkTS 严格静态类型编译红线**
+   - 严禁使用 `any`、`unknown`、未声明接口字面量类型、对象展开 `{ ...obj }`、对象解构 `const { a } = b`；
+   - `catch (e)` 块重新抛出异常必须写 `throw new Error(...)`（严禁裸 `throw e`）；
+   - 注意区分标准集合 `Map.size` / `Set.size`（属性）与路由栈 `NavPathStack.size()`（方法）。
+
+6. **`ForEach` 稳定性与 `@Observed` 嵌套刷新坑**
+   - 在 `ForEach` 渲染闭包中访问相邻元素（如 `this.msgs[i - 1]`）必须封装带上下界与 `undefined` 守卫的辅助方法，防止流式增删瞬间越界闪退；
+   - 行内开关/徽标局部状态更新若不触发 `ForEach` 键值变化，子项不会重绘，应使用 `@Observed` 视图模型配合独立 `@Component` + `@ObjectLink`。
+
+7. **多 `bindSheet` 链式挂载失效坑**
+   - 同一组件节点上链式调用多个 `.bindSheet(...)` 会互相覆盖失灵；如 `ChatPage.ets` 底部所示，每个半模态必须挂载在各自独立的 `0x0` 零尺寸锚点 `Row` 上。
+
+8. **ArkWeb 电脑网页控制台样式隔离坑**
+   - `WebConsolePage.ets` 内置的 `MutationObserver`（隔离宿主 `dsh-web-mobile` 冲突样式）与 `ARKWEB_COMPAT_CSS` 默认开启（`wcMobileCompat = true`），切勿关闭或删减，否则桌面 Web 控制台在手机窄屏下会出现布局坍塌。
+
+9. **应用商店隐私合规机审红线**
+   - `EntryAbility` 启动阶段仅允许挂接 Ability 引用，**绝对禁止**在用户点击同意隐私政策前调用 `pushService.getToken()` 或读取设备敏感标识；必须由 `Index.ets` 在 `privacyAccepted === true` 后调用 `PushBridge.activateAfterPrivacy()`。
+
+10. **HMS Push Kit 签名与代理错误码坑**
+    - 错误码 `1000900010`：调试或发布 Profile（`.p7b`）未勾选 Push Kit 权益或被无权益证书重签；
+    - 错误码 `1000900013`：设备或模拟器开启了跨区系统代理导致连接华为推送网关被拒。
+
+### 5.2 Windows 电脑端网关与多引擎八大深坑
+
+1. **Windows CLI 子进程派生与进程树清理坑**
+   - Windows 下 npm 全局命令多为 `.cmd` / `.ps1` 批处理包装，直接 `child_process.spawn('claude', ...)` 会报 `ENOENT` 或 `EINVAL`；所有外部 CLI 必须经 `gateway/src/backends/process-util.ts` 的 `resolveCliCommand` 解析真实入口并经 `spawnCli` 启动，中断或超时回收必须调用 `killProcessTree`（`taskkill /T /F`）清理整棵子进程树。
+
+2. **Codex Windows `app-server proxy` 命名套接字挂起坑**
+   - Windows 下 `codex app-server proxy` 在控制套接字上易无限挂起；`codex-backend.ts` 采用 `codex --enable codex_hooks app-server --listen ws://127.0.0.1:0 --ws-auth capability-token --ws-token-file <path>` 守护模式，落盘状态至 `~/.dsh/codex-daemon.json` 并通过 `/healthz` 热复用连接池，旧版 CLI 自动回退 `stdio`。
+
+3. **OpenCode 守护服务复用与非 ASCII 工作目录坑**
+   - 逐条消息冷启 `opencode` CLI 极慢；`opencode-backend.ts` 优先拉起 `opencode serve --port 0 --hostname 127.0.0.1 --pure`（内存随机密码 Basic 鉴权 + 15 分钟空闲回收）。注意 HTTP 请求头不可直接裸放中文路径，工作区路径必须经 `x-opencode-directory: encodeURIComponent(cwd)` 传递；配套插件须同时兼容 OpenCode v1 `(input, output)` 与 v2 `{ event }` 钩子协议。
+
+4. **Antigravity 桌面端会话对齐与双轨同步坑**
+   - 启动 `agy acp` 必须检测 `~/.gemini/antigravity` 并自动传入 `--app-data-dir antigravity`，否则手机新建或续聊会落入空白默认目录，与桌面端会话割裂；
+   - 实时运行态通过 Node 内置 `node:sqlite` 只读查询 `conversations/<id>.db` 的 `steps` 表（`status=2` 区分 `step_type=15` 思考与 `step_type=132` 工具执行），结合 `transcript.jsonl` 字节偏移增量读取；工作区 URI 形如 `file:///d%3A/...` 必须解码还原为标准 `D:\...` 盘符路径。
+
+5. **任务步骤清单卡在“进行中”或跨轮残留坑**
+   - 许多大模型在完成最后一个步骤直接输出总结时，会省略最后一次把 `in_progress` 改为 `done` 的工具调用；网关各引擎统一在回合无错正常结束时调用 `settleTasksOnTurnEnd(tasks, true)`（仅当存在 `in_progress` 且无 `pending`/`failed` 时自动归档为 `done`），并在下一轮真实用户提问到达时通过 `shouldResetTasksOnNewUserTurn(tasks)` 自动清空已终结的旧步骤；手机端 `ChatPage` 同时以 `retiredTaskSig` 记录已自动退场的完结清单指纹，防止后续轮询/SSE 帧将其反复拉起。
+
+6. **DSH Zstd 日志半帧边界与实时性坑**
+   - DSH 会话日志 `session.v4.jsonl.zstd` 由连续 Zstd 压缩帧拼接而成。`transcript.ts` 的 `decodeZstdFrames` 在遇到末尾正在写入的半帧时必须将 `consumedBytes` 停在该半帧起始偏移等待下一轮补齐；同时 `routes/sessions.ts` 在运行态优先合并 `ctl.list()` 的内存投影（`liveTasks` / `agents.tasks` / `context`）并以 `220ms` 周期推送 SSE，避免等待磁盘刷帧造成前端感知滞后。
+
+7. **虚拟网卡污染配对地址坑**
+   - Windows 开启代理软件时常生成 `198.18.0.0/15`（TUN）或 `169.254.0.0/16` 网卡地址，手机扫码连此类 IP 必超时；网关生成配对信息时必须过滤虚拟网段，且手机端 `Pairing.ets` 遇到单个候选地址 `5xx`/非 JSON 响应时必须继续尝试其余候选地址而非直接中断。
+
+8. **本地 Bridge 安全边界**
+   - `/api/bridge/*` 路由仅允许本机回环套接字（`127.0.0.1` / `::1`）且拒绝含代理转发头（`X-Forwarded-For` 等）的请求，强制校验 `~/.dsh/bridge-secret.key`（权限 `0600`）常量时间比对，严禁将 Bridge 接口暴露到局域网或公网隧道。
+
+---
+
+## 6. 日常开发、模拟器真机验收与发版 SOP
+
+### 6.1 编译与重启电脑端网关
+```powershell
+Set-Location "D:\project\agent-mobile\gateway"
+npm run typecheck
+npm run build
+powershell -ExecutionPolicy Bypass -File "D:\project\agent-mobile\scripts\restart-now.ps1"
+```
+
+### 6.2 编译鸿蒙客户端 HAP 并装机验收
+每次涉及 UI、动效或客户端逻辑修改，**必须**安装到鸿蒙模拟器（`127.0.0.1:5555`）抓屏核验视觉效果，并确认 `hilog` 零崩溃：
+
+```powershell
+Set-Location "D:\project\agent-mobile\app-shell"
+$env:DEVECO_SDK_HOME = "D:\software\DevEco Studio\sdk"
+& "D:\software\DevEco Studio\tools\hvigor\bin\hvigorw.bat" assembleHap --mode module -p module=entry@default -p product=dev -p buildMode=debug --no-daemon
+
+$hdc = "D:\software\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe"
+$hap = "D:\project\agent-mobile\app-shell\entry\build\dev\outputs\default\entry-default-signed.hap"
+& $hdc -t 127.0.0.1:5555 install -r $hap
+& $hdc -t 127.0.0.1:5555 shell "aa force-stop com.agent.mobile"
+& $hdc -t 127.0.0.1:5555 shell "aa start -a EntryAbility -b com.agent.mobile"
+
+# 校验零运行时异常（输出行数必须为 0）
+& $hdc -t 127.0.0.1:5555 shell "hilog -x" | Select-String -Pattern "com\.agent\.mobile.*(JsError|CppCrash|FATAL|TypeError|ReferenceError)"
+```
+
+### 6.3 版本号规则与四仓发版红线
+1. **版本号对齐**：`app-shell/AppScope/app.json5`（`versionName` 与 `versionCode = major * 1000000 + minor * 1000 + patch`）、`gateway/package.json`（`version`）、`gateway/src/state.ts`（`VERSION`）以及 `app-shell/entry/src/main/ets/common/Changelog.ets` 顶部的版本说明必须严格保持一致。
+2. **日常开发版自动双推（`patch > 0`，`channel: 'dev'`）**：
+   - 每次改动经模拟器验收无误后，统一递增第三位补丁号（如 `3.2.2 -> 3.2.3`），运行 `scripts/push-dev.ps1`（若已手动改好版本号并编好包则加 `-SkipBump`）自动完成脱敏扫描（拦截密钥、本机用户名路径与 Emoji）并同步推送至两个公开开发子仓：
+     - App 与网关源码开发仓：`hyfdracula/dsh-mobile-dev`（附签名 `.hap` Release 资产与 SHA-256）
+     - 网关插件构建产物开发仓：`hyfdracula/dsh-mobile-connect-dev`（附 `.tgz` Release 资产，不发 npm）
+3. **正式主仓与 npm 禁令（`patch === 0`，`channel: 'release'`）**：
+   - **除非用户明确下达发布中/大正式版（如 `3.3.0`）的指令**，任何 Agent 严禁触碰正式主仓 `hyfdracula/dsh-mobile`、`hyfdracula/dsh-mobile-connect` 或执行 `npm publish`。
+   - **严禁在桌面存放或复制任何 `.hap` 安装包**（临时上传文件统一走系统临时目录并在脚本内清理）。

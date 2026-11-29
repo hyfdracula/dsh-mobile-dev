@@ -1,6 +1,6 @@
 import { Haptics } from '../common/Haptics';
 import { Mat } from '../common/Mat';
-import { Motion } from '../common/Motion';
+import { Motion, MOTION_VIVID } from '../common/Motion';
 import { Tokens } from '../common/Tokens';
 
 export interface PendRow {
@@ -14,7 +14,10 @@ export interface PendRow {
 }
 
 /**
- * 待发送与排队消息的可回收高可读抽屉（收起仅占 40vp 把手条，向上展开最多 4 行并可滚）。
+ * 待发送与排队消息的可回收高可读抽屉（收起仅占 40vp 把手条，向上展开最多 4 行并可滚）：
+ * - 展开/收起及新增入列项具备 one-by-one 依次排排队物理弹簧动效；
+ * - 队列数量徽标支持原生数字翻滚与新项入列微弹反馈；
+ * - 统一采用 Rosen GPU 实时玻璃背景模糊与非对称面板转场，与底部输入堆栈耦合运动。
  */
 @Component
 export struct PendingBoard {
@@ -28,17 +31,59 @@ export struct PendingBoard {
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = true;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
 
   @State private expanded: boolean = false;
+  @State private rowsEntered: boolean = true;
+  @State private badgePulse: boolean = false;
   private lastCount: number = 0;
+  private enterTimer: number = -1;
+  private pulseTimer: number = -1;
 
   aboutToAppear(): void {
     this.lastCount = this.rows.length;
     this.expanded = false;
+    this.rowsEntered = true;
   }
 
   aboutToDisappear(): void {
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
+    if (this.pulseTimer >= 0) {
+      clearTimeout(this.pulseTimer);
+      this.pulseTimer = -1;
+    }
     this.onHeight(0);
+  }
+
+  private triggerOneByOneCascade(): void {
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
+    this.rowsEntered = false;
+    this.enterTimer = setTimeout(() => {
+      this.enterTimer = -1;
+      this.rowsEntered = true;
+    }, 18);
+  }
+
+  private triggerBadgePulse(): void {
+    if (this.pulseTimer >= 0) {
+      clearTimeout(this.pulseTimer);
+      this.pulseTimer = -1;
+    }
+    this.getUIContext().animateTo(Motion.flagshipSnappy(), () => {
+      this.badgePulse = true;
+    });
+    this.pulseTimer = setTimeout(() => {
+      this.pulseTimer = -1;
+      this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
+        this.badgePulse = false;
+      });
+    }, 150);
   }
 
   private onRowsChange(): void {
@@ -48,15 +93,25 @@ export struct PendingBoard {
     } else if (this.lastCount === 0 && count > 0) {
       // 队列从空变成有数据时默认保持收起状态，避免遮挡对话正文
       this.expanded = false;
+      this.triggerBadgePulse();
+    } else if (count > this.lastCount) {
+      this.triggerBadgePulse();
     }
     this.lastCount = count;
   }
 
   private toggleExpand(): void {
     Haptics.tap();
-    this.getUIContext().animateTo({ duration: Motion.move, curve: Motion.std }, () => {
-      this.expanded = !this.expanded;
+    const nextExpanded: boolean = !this.expanded;
+    if (nextExpanded) {
+      this.rowsEntered = false;
+    }
+    this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
+      this.expanded = nextExpanded;
     });
+    if (nextExpanded) {
+      this.triggerOneByOneCascade();
+    }
   }
 
   private queueCount(): number {
@@ -69,16 +124,16 @@ export struct PendingBoard {
     return n;
   }
 
-  private badgeText(): string {
+  private badgePrefix(): string {
     const q: number = this.queueCount();
     const total: number = this.rows.length;
     if (q > 0 && q === total) {
-      return '排队 ' + String(total);
+      return '排队 ';
     }
     if (q > 0) {
-      return '待发 ' + String(total) + ' · 排队 ' + String(q);
+      return '待发 ';
     }
-    return '待发附件 ' + String(total);
+    return '待发附件 ';
   }
 
   private previewText(): string {
@@ -225,16 +280,25 @@ export struct PendingBoard {
     Column() {
       if (this.expanded) {
         List({ space: 4 }) {
-          ForEach(this.rows, (r: PendRow) => {
+          ForEach(this.rows, (r: PendRow, idx: number) => {
             ListItem() {
               this.rowView(r)
             }
+            .animation(null)
+            .opacity(this.rowsEntered ? 1 : 0)
+            .animation(this.rowsEntered ? Motion.oneByOneAnim(idx, this.motionMode, 36, 10) : null)
+            .translate({ y: this.rowsEntered ? 0 : 12 })
+            .animation(this.rowsEntered ? Motion.oneByOneAnim(idx, this.motionMode, 36, 10) : null)
+            .scale({ x: this.rowsEntered ? 1 : 0.95, y: this.rowsEntered ? 1 : 0.95 })
+            .animation(this.rowsEntered ? Motion.oneByOneAnim(idx, this.motionMode, 36, 10) : null)
+            .transition(Motion.panelTransition(this.motionMode))
           }, (r: PendRow) => r.key)
         }
         .width('100%')
         .height(this.listHeight())
         .scrollBar(BarState.Auto)
         .padding({ left: 6, right: 6, top: 6, bottom: 4 })
+        .transition(Motion.panelTransition(this.motionMode))
         .onItemDragStart((_event: ItemDragInfo, itemIndex: number): CustomBuilder => {
           const item: PendRow | undefined = this.rows[itemIndex];
           return () => {
@@ -259,13 +323,21 @@ export struct PendingBoard {
 
       // 抽屉底部常驻把手条（始终贴近输入区，点击向上展开或收起）
       Row({ space: 8 }) {
-        Text(this.badgeText())
-          .fontSize(Tokens.fsCaption)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accentInk)
-          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accent)
+        Row({ space: 0 }) {
+          Text(this.badgePrefix())
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accentInk)
+          Text(String(this.rows.length))
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accentInk)
+            .contentTransition(this.rows.length > 0 ? Motion.numTransition(this.motionMode) : undefined)
+        }
+        .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Tokens.accent)
+        .scale({ x: this.badgePulse ? 1.08 : 1, y: this.badgePulse ? 1.08 : 1 })
 
         Text(this.expanded ? '拖拽调整顺序或立即发送' : this.previewText())
           .fontSize(Tokens.fsFoot)
@@ -284,6 +356,7 @@ export struct PendingBoard {
             .height(11)
             .fillColor(Tokens.accent)
             .rotate({ angle: this.expanded ? -90 : 90 })
+            .animation(Motion.flagshipSpring())
         }
         .padding({ left: 8, right: 8, top: 4, bottom: 4 })
         .borderRadius(Tokens.rPill)
@@ -300,14 +373,14 @@ export struct PendingBoard {
       })
     }
     .width('100%')
-    .backgroundColor(Mat.drawerBg(this.hdsOn))
-    .backdropBlur(Mat.drawerBlur(this.hdsOn))
-    .systemMaterial(Mat.drawer(this.hdsOn))
+    .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
+    .backgroundEffect(Mat.glassEffect(this.hdsOn, this.expanded))
     .borderRadius(Tokens.rCard)
-    .border(Mat.floatBorder(this.hdsOn))
-    .shadow(Mat.floatShadow(this.hdsOn))
+    .border(Mat.glassRimBorder(this.hdsOn))
+    .shadow(Mat.glassFloatShadow(this.hdsOn))
     .clip(true)
     .margin({ left: 0, right: 0, bottom: 8 })
+    .transition(Motion.panelTransition(this.motionMode))
     .onAreaChange((_oldValue: Area, newValue: Area) => {
       const h: number = Number(newValue.height);
       this.onHeight(h >= 0 ? h : 0);
