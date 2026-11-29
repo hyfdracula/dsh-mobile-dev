@@ -3,7 +3,7 @@
  */
 import type { TaskStep } from '../task-steps.ts'
 import type { ChatMessage } from '../transcript.ts'
-import type { SessionRow } from '../projections.ts'
+import type { ContextUsage, SessionRow, SessionStats } from '../projections.ts'
 
 export type BackendId = 'dsh' | 'codex' | 'claude' | 'opencode' | 'antigravity'
 
@@ -137,6 +137,8 @@ export interface BackendMessagesResult {
   running: boolean
   asking: boolean
   tasks?: TaskStep[]
+  context?: ContextUsage | null
+  stats?: SessionStats | null
 }
 
 export interface AgentBackend {

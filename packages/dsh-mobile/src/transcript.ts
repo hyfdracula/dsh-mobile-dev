@@ -6,7 +6,13 @@ import { createHash } from 'node:crypto'
 import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import * as zlib from 'node:zlib'
-import type { SessionStats, TokenUsage } from './projections.ts'
+import type { ContextUsage, SessionStats, TokenUsage } from './projections.ts'
+import {
+  buildContextUsage,
+  createEmptyContextBuckets,
+  estimateTextTokens,
+  type ContextRawBuckets,
+} from './context-usage.ts'
 import { dshHome } from './state.ts'
 import {
   applyTaskToolCall,
@@ -418,6 +424,12 @@ interface SessionFoldEntry {
   teamTasks: Map<string, Record<string, unknown>>
   // 统一步骤/任务清单（来自 DSH `todo/write` 事件与 todo/task 类工具调用）
   todoSteps: TaskStep[]
+  // 活跃上下文窗口分类估算（在每次 compaction/summary 时重置）
+  windowBuckets: ContextRawBuckets
+  lastContextWindow: number
+  lastContextModel: string
+  lastPromptTokens: number
+  skillToolCalls: Set<string>
 }
 
 const historyCache = new Map<string, SessionFoldEntry>()
@@ -454,6 +466,11 @@ function createEmptyFoldEntry(size: number, mtimeMs: number, headLen: number, fi
     teamMembers: new Map(),
     teamTasks: new Map(),
     todoSteps: [],
+    windowBuckets: createEmptyContextBuckets(),
+    lastContextWindow: 0,
+    lastContextModel: '',
+    lastPromptTokens: 0,
+    skillToolCalls: new Set(),
   }
 }
 
@@ -549,6 +566,41 @@ function foldEventLine(entry: SessionFoldEntry, line: string): void {
   if (event === null || typeof event !== 'object') return
   const ev = event as Record<string, any>
   const type = String(ev.type ?? '')
+
+  if (type === 'request/context') {
+    const cw = Number(ev.data?.contextWindow ?? 0)
+    if (Number.isFinite(cw) && cw > 0) entry.lastContextWindow = Math.round(cw)
+    if (typeof ev.data?.model === 'string' && ev.data.model.trim() !== '') {
+      entry.lastContextModel = ev.data.model.trim()
+    }
+    return
+  }
+
+  if (type === 'compaction/summary') {
+    entry.windowBuckets = createEmptyContextBuckets()
+    entry.skillToolCalls.clear()
+    const summaryText = textOf(ev.data?.summary ?? ev.data?.content)
+    if (summaryText !== '') {
+      entry.windowBuckets.compaction += estimateTextTokens(summaryText)
+    }
+    return
+  }
+
+  if (type === 'system/message' || type === 'developer/message') {
+    const sysText = textOf(ev.data?.content ?? ev.data?.message?.content)
+    if (sysText !== '') {
+      entry.windowBuckets.system += estimateTextTokens(sysText)
+    }
+    return
+  }
+
+  if (type === 'team/message/delivered' || type === 'agent/inbox/spliced') {
+    const subText = textOf(ev.data?.content ?? ev.data?.message?.content ?? ev.data?.text)
+    if (subText !== '') {
+      entry.windowBuckets.subagent += estimateTextTokens(subText)
+    }
+    return
+  }
 
   if (type === 'todo/write') {
     const rawTodos = ev.data?.todos ?? ev.data?.steps ?? ev.data?.items
@@ -684,6 +736,13 @@ function foldEventLine(entry: SessionFoldEntry, line: string): void {
     if (callId !== '' && name !== '') {
       registerToolTrace(entry, stepKey, callId, name, rawArgs)
     }
+    const argStr = typeof rawArgs === 'string' ? rawArgs : (rawArgs !== undefined ? JSON.stringify(rawArgs) : '')
+    if (argStr !== '') {
+      entry.windowBuckets.tool_call += estimateTextTokens(argStr) + 12
+    }
+    if (callId !== '' && (name === 'skill' || /skill\.md/i.test(argStr))) {
+      entry.skillToolCalls.add(callId)
+    }
     if (name !== '') {
       const mut = applyTaskToolCall(entry.todoSteps, name, rawArgs)
       if (mut.changed) entry.todoSteps = mut.tasks
@@ -701,6 +760,15 @@ function foldEventLine(entry: SessionFoldEntry, line: string): void {
       ?? parts[0]?.toolCallId
       ?? '',
     )
+    const resultText = textOf(msg?.content ?? ev.data?.content)
+    if (resultText !== '') {
+      const tok = estimateTextTokens(resultText)
+      if (callId !== '' && entry.skillToolCalls.has(callId)) {
+        entry.windowBuckets.skill += tok
+      } else {
+        entry.windowBuckets.tool_result += tok
+      }
+    }
     if (callId !== '') {
       const trace = entry.toolById.get(callId)
       if (trace !== undefined) {
@@ -713,6 +781,14 @@ function foldEventLine(entry: SessionFoldEntry, line: string): void {
 
   if (type === 'assistant/attempt') {
     accumulateTokens(entry.stats.tokens, ev.data)
+    const u = (ev.data?.usage ?? ev.data) as Record<string, unknown> | undefined
+    if (u && typeof u === 'object') {
+      const freshIn = Number(u.inputTokens ?? u.uncachedInputTokens ?? 0) || 0
+      const cachedIn = Number(u.cacheReadTokens ?? u.cachedInputTokens ?? 0) || 0
+      const cacheWrite = Number(u.cacheWriteTokens ?? 0) || 0
+      const promptTotal = freshIn + cachedIn + cacheWrite
+      if (promptTotal > 0) entry.lastPromptTokens = promptTotal
+    }
     return
   }
 
@@ -720,8 +796,13 @@ function foldEventLine(entry: SessionFoldEntry, line: string): void {
     const source = ev.data?.source
     if (source !== undefined && source !== null && String(source.kind ?? 'user') !== 'user') return
     const text = textOf(ev.data?.content)
-    if (text.length === 0 || text.startsWith('<system-reminder>')) return
+    if (text.length === 0) return
+    if (text.startsWith('<system-reminder>')) {
+      entry.windowBuckets.system += estimateTextTokens(text)
+      return
+    }
     const images = imagesOf(ev.data?.content)
+    entry.windowBuckets.user += estimateTextTokens(text) + images.length * 258
     const row: ChatMessage = { role: 'user', text, time: Number(ev.time ?? 0), seq: Number(ev.seq ?? 0) }
     if (images.length > 0) row.images = images
     entry.messages.push(row)
@@ -743,9 +824,16 @@ function foldEventLine(entry: SessionFoldEntry, line: string): void {
     if (usage !== null && typeof usage === 'object') {
       const freshIn = Number(usage.inputTokens ?? 0) || 0
       const cachedIn = Number(usage.cacheReadTokens ?? usage.cachedInputTokens ?? 0) || 0
+      const cacheWrite = Number(usage.cacheWriteTokens ?? 0) || 0
       entry.turnIn = freshIn + cachedIn
       entry.turnOut += Number(usage.outputTokens ?? 0) || 0
+      if (freshIn + cachedIn + cacheWrite > 0) {
+        entry.lastPromptTokens = freshIn + cachedIn + cacheWrite
+      }
     }
+
+    if (text !== '') entry.windowBuckets.assistant += estimateTextTokens(text)
+    if (thinking !== '') entry.windowBuckets.assistant += estimateTextTokens(thinking)
 
     if (thinking !== '') {
       entry.stepThinking.set(stepKey, thinking)
@@ -900,8 +988,18 @@ export function historyOf(file: string): {
   lastErr: TurnErr | null
   byteOffset: number
   tasks: TaskStep[]
+  context: ContextUsage | null
+  contextBuckets: ContextRawBuckets
+  contextModel: string
+  contextWindow: number
 } {
   const entry = ensureDecoded(file)
+  const fallbackCtx = buildContextUsage(
+    entry.lastPromptTokens,
+    entry.lastContextModel,
+    entry.windowBuckets,
+    entry.lastContextWindow,
+  )
   return {
     messages: entry.messages,
     stats: entry.stats,
@@ -909,6 +1007,10 @@ export function historyOf(file: string): {
     lastErr: entry.lastErr,
     byteOffset: entry.byteOffset,
     tasks: resolveSessionTasks(entry),
+    context: fallbackCtx,
+    contextBuckets: entry.windowBuckets,
+    contextModel: entry.lastContextModel,
+    contextWindow: entry.lastContextWindow,
   }
 }
 

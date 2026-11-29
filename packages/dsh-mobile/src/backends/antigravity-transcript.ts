@@ -9,6 +9,13 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, s
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
+import {
+  buildContextUsage,
+  createEmptyContextBuckets,
+  estimateTextTokens,
+  type ContextRawBuckets,
+} from '../context-usage.ts'
+import type { ContextUsage, SessionStats } from '../projections.ts'
 import { applyTaskToolCall, cloneTaskSteps, type TaskStep } from '../task-steps.ts'
 import type { ChatMessage, ToolTrace } from '../transcript.ts'
 
@@ -52,6 +59,8 @@ export interface AntigravityLiveState {
 export interface AntigravityTranscriptSnapshot {
   messages: ChatMessage[]
   tasks: TaskStep[]
+  context: ContextUsage | null
+  stats: SessionStats
   model: string
   running: boolean
   phase: 'idle' | 'thinking' | 'tool'
@@ -69,9 +78,13 @@ interface ParsedSessionState {
   tasks: TaskStep[]
   activeAssistant: ChatMessage | null
   pendingToolIndices: number[]
+  pendingToolIsSkill: boolean[]
   turnStartTime: number
   turnTokensIn: number
   turnTokensOut: number
+  lastPromptTokens: number
+  stats: SessionStats
+  windowBuckets: ContextRawBuckets
   model: string
   liveFocus: string
   lastStepType: string
@@ -108,6 +121,190 @@ function baseAntigravityDir(): string {
 
 export function antigravityTranscriptPath(rawId: string): string {
   return join(baseAntigravityDir(), 'brain', rawId, '.system_generated', 'logs', 'transcript.jsonl')
+}
+
+function antigravityFullTranscriptPath(rawId: string): string {
+  return join(baseAntigravityDir(), 'brain', rawId, '.system_generated', 'logs', 'transcript_full.jsonl')
+}
+
+interface FullContextCacheState {
+  filePath: string
+  byteOffset: number
+  leftover: string
+  buckets: ContextRawBuckets
+  pendingSkillQueue: boolean[]
+  lastPromptTokens: number
+  model: string
+}
+
+const fullContextCache = new Map<string, FullContextCacheState>()
+const MAX_FULL_TAIL_BYTES = 12 * 1024 * 1024
+
+function isSkillToolCall(name: string, rawArgs: unknown): boolean {
+  if (name === 'skill') return true
+  if (rawArgs && typeof rawArgs === 'object') {
+    const a = rawArgs as Record<string, unknown>
+    const p = unquoteArg(a.Path || a.AbsolutePath || a.TargetFile || '')
+    if (/skill\.md$/i.test(p) || /[\\/]skills[\\/]/i.test(p)) return true
+  }
+  return false
+}
+
+function ingestContextLine(
+  buckets: ContextRawBuckets,
+  pendingSkillQueue: boolean[],
+  obj: Record<string, unknown>,
+): { promptTokens: number; model: string } {
+  const type = typeof obj.type === 'string' ? obj.type : ''
+  const source = typeof obj.source === 'string' ? obj.source : ''
+  const content = typeof obj.content === 'string' ? obj.content : ''
+  let promptTokens = 0
+  let model = ''
+
+  if (type === 'CHECKPOINT') {
+    buckets.tool_result = 0
+    buckets.assistant = 0
+    buckets.tool_call = 0
+    buckets.skill = 0
+    buckets.compaction = 0
+    buckets.subagent = 0
+    buckets.system = 0
+    buckets.user = 0
+    pendingSkillQueue.length = 0
+    if (content) buckets.compaction += estimateTextTokens(content)
+    return { promptTokens, model }
+  }
+
+  if (type === 'SYSTEM_MESSAGE' || source === 'SYSTEM') {
+    if (content) {
+      if (content.includes('[Message]') || content.includes('sender=')) {
+        buckets.subagent += estimateTextTokens(content)
+      } else {
+        buckets.system += estimateTextTokens(content)
+      }
+    }
+    return { promptTokens, model }
+  }
+
+  if (type === 'USER_INPUT' || source === 'USER_EXPLICIT' || source === 'USER') {
+    const mediaArr = Array.isArray(obj.media) ? obj.media : []
+    const text = extractUserText(content, 0)
+    if (text.includes('[Message]') && text.includes('sender=')) {
+      buckets.subagent += estimateTextTokens(text)
+    } else if (text || mediaArr.length > 0) {
+      buckets.user += estimateTextTokens(text) + mediaArr.length * 258
+    }
+    return { promptTokens, model }
+  }
+
+  if (type === 'PLANNER_RESPONSE') {
+    if (typeof obj.model === 'string' && obj.model.trim() !== '') {
+      model = obj.model.trim()
+    }
+    const inTok = typeof obj.input_tokens === 'number' ? obj.input_tokens : 0
+    const crTok = typeof obj.cache_read_tokens === 'number' ? obj.cache_read_tokens : 0
+    const cwTok = typeof obj.cache_write_tokens === 'number' ? obj.cache_write_tokens : 0
+    if (inTok + crTok + cwTok > 0) promptTokens = inTok + crTok + cwTok
+
+    if (content) buckets.assistant += estimateTextTokens(content)
+    if (typeof obj.thinking === 'string' && obj.thinking) {
+      buckets.assistant += estimateTextTokens(obj.thinking)
+    }
+    const toolCalls = Array.isArray(obj.tool_calls) ? obj.tool_calls : []
+    pendingSkillQueue.length = 0
+    for (const rawTc of toolCalls) {
+      if (!rawTc || typeof rawTc !== 'object') continue
+      const tc = rawTc as Record<string, unknown>
+      const name = typeof tc.name === 'string' ? tc.name : ''
+      pendingSkillQueue.push(isSkillToolCall(name, tc.args))
+      try {
+        buckets.tool_call += estimateTextTokens(JSON.stringify(tc))
+      } catch {
+        buckets.tool_call += 20
+      }
+    }
+    return { promptTokens, model }
+  }
+
+  if (type === 'GENERIC' && source === 'MODEL') {
+    const isSkill = pendingSkillQueue.shift() === true
+    if (content) {
+      const tok = estimateTextTokens(content)
+      if (isSkill || /---\s*\nname:[\s\S]{0,200}description:/i.test(content.slice(0, 400))) {
+        buckets.skill += tok
+      } else {
+        buckets.tool_result += tok
+      }
+    }
+  }
+  return { promptTokens, model }
+}
+
+/** 增量读取完整未截断转录 `transcript_full.jsonl`，获取精确活跃上下文构成。 */
+function readFullTranscriptContext(rawId: string): {
+  buckets: ContextRawBuckets
+  promptTokens: number
+  model: string
+} | null {
+  const filePath = antigravityFullTranscriptPath(rawId)
+  let st: ReturnType<typeof statSync>
+  try {
+    st = statSync(filePath)
+    if (!st.isFile() || st.size === 0) return null
+  } catch {
+    return null
+  }
+
+  let ctxSt = fullContextCache.get(rawId)
+  if (!ctxSt || ctxSt.filePath !== filePath || st.size < ctxSt.byteOffset) {
+    ctxSt = {
+      filePath,
+      byteOffset: 0,
+      leftover: '',
+      buckets: createEmptyContextBuckets(),
+      pendingSkillQueue: [],
+      lastPromptTokens: 0,
+      model: '',
+    }
+  }
+
+  if (st.size > ctxSt.byteOffset) {
+    if (ctxSt.byteOffset === 0 && st.size > MAX_FULL_TAIL_BYTES) {
+      ctxSt.byteOffset = st.size - MAX_FULL_TAIL_BYTES
+    }
+    const delta = readBytes(filePath, ctxSt.byteOffset, st.size - ctxSt.byteOffset)
+    ctxSt.byteOffset = st.size
+    const combined = ctxSt.leftover + delta
+    const lines = combined.split('\n')
+    ctxSt.leftover = lines.pop() ?? ''
+    for (const rawLine of lines) {
+      const line = rawLine.trim()
+      if (!line) continue
+      try {
+        const parsed = JSON.parse(line) as unknown
+        if (!parsed || typeof parsed !== 'object') continue
+        const info = ingestContextLine(ctxSt.buckets, ctxSt.pendingSkillQueue, parsed as Record<string, unknown>)
+        if (info.promptTokens > 0) ctxSt.lastPromptTokens = info.promptTokens
+        if (info.model) ctxSt.model = info.model
+      } catch {
+        // 跳过首片半行或异常 JSON
+      }
+    }
+  }
+
+  fullContextCache.delete(rawId)
+  fullContextCache.set(rawId, ctxSt)
+  while (fullContextCache.size > MAX_CACHE_ENTRIES) {
+    const oldest = fullContextCache.keys().next().value
+    if (oldest === undefined) break
+    fullContextCache.delete(oldest)
+  }
+
+  return {
+    buckets: ctxSt.buckets,
+    promptTokens: ctxSt.lastPromptTokens,
+    model: ctxSt.model,
+  }
 }
 
 export function antigravityDbPath(rawId: string): string {
@@ -237,12 +434,16 @@ function ingestTranscriptLine(state: ParsedSessionState, rawLine: string): void 
   if (parsedTs > state.lastEventTime) state.lastEventTime = parsedTs
   const ts = parsedTs > 0 ? parsedTs : (state.lastEventTime || state.fileMtimeMs || Date.now())
 
+  const ctxInfo = ingestContextLine(state.windowBuckets, state.pendingToolIsSkill, obj)
+  if (ctxInfo.promptTokens > 0) state.lastPromptTokens = ctxInfo.promptTokens
+
   if (type === 'CHECKPOINT' || type === 'SYSTEM_MESSAGE' || source === 'SYSTEM') {
     // 跳过系统注入与上下文压缩检查点，避免污染用户可见对话
     return
   }
 
   if (type === 'USER_INPUT' || source === 'USER_EXPLICIT' || source === 'USER') {
+    state.stats.turns += 1
     finalizeAssistantTools(state.activeAssistant)
     state.activeAssistant = null
     state.pendingToolIndices = []
@@ -273,9 +474,17 @@ function ingestTranscriptLine(state: ParsedSessionState, rawLine: string): void 
     if (typeof obj.model === 'string' && obj.model.trim() !== '') {
       state.model = obj.model.trim()
     }
-    const inTok = (typeof obj.input_tokens === 'number' ? obj.input_tokens : 0)
-      + (typeof obj.cache_read_tokens === 'number' ? obj.cache_read_tokens : 0)
-    const outTok = typeof obj.output_tokens === 'number' ? obj.output_tokens : 0
+    const rawIn = typeof obj.input_tokens === 'number' && obj.input_tokens > 0 ? obj.input_tokens : 0
+    const rawCr = typeof obj.cache_read_tokens === 'number' && obj.cache_read_tokens > 0 ? obj.cache_read_tokens : 0
+    const rawCw = typeof obj.cache_write_tokens === 'number' && obj.cache_write_tokens > 0 ? obj.cache_write_tokens : 0
+    const outTok = typeof obj.output_tokens === 'number' && obj.output_tokens > 0 ? obj.output_tokens : 0
+    const inTok = rawIn + rawCr
+    state.stats.steps += 1
+    state.stats.tokens.uncachedInputTokens += rawIn
+    state.stats.tokens.cacheReadTokens += rawCr
+    state.stats.tokens.cacheWriteTokens += rawCw
+    state.stats.tokens.outputTokens += outTok
+    if (inTok + rawCw > 0) state.lastPromptTokens = inTok + rawCw
     if (inTok > state.turnTokensIn) state.turnTokensIn = inTok
     state.turnTokensOut += outTok
 
@@ -284,6 +493,7 @@ function ingestTranscriptLine(state: ParsedSessionState, rawLine: string): void 
     }
 
     const toolCalls = Array.isArray(obj.tool_calls) ? obj.tool_calls : []
+    state.stats.toolCalls += toolCalls.length
     state.pendingToolIndices = []
     if (toolCalls.length > 0) {
       if (!a.tools) a.tools = []
@@ -785,9 +995,18 @@ export function readAntigravityTranscript(rawId: string): AntigravityTranscriptS
       tasks: [],
       activeAssistant: null,
       pendingToolIndices: [],
+      pendingToolIsSkill: [],
       turnStartTime: 0,
       turnTokensIn: 0,
       turnTokensOut: 0,
+      lastPromptTokens: 0,
+      stats: {
+        turns: 0,
+        steps: 0,
+        toolCalls: 0,
+        tokens: { uncachedInputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      },
+      windowBuckets: createEmptyContextBuckets(),
       model: '',
       liveFocus: '',
       lastStepType: '',
@@ -873,10 +1092,22 @@ export function readAntigravityTranscript(rawId: string): AntigravityTranscriptS
     }
   }
 
+  const fullCtx = readFullTranscriptContext(rawId)
+  const effectivePrompt = Math.max(state.lastPromptTokens, fullCtx?.promptTokens ?? 0)
+  const effectiveModel = state.model || fullCtx?.model || ''
+  const context = buildContextUsage(effectivePrompt, effectiveModel, fullCtx?.buckets ?? state.windowBuckets)
+
   return {
     messages: outMessages,
     tasks: cloneTaskSteps(state.tasks),
-    model: state.model,
+    context,
+    stats: {
+      turns: state.stats.turns,
+      steps: state.stats.steps,
+      toolCalls: state.stats.toolCalls,
+      tokens: { ...state.stats.tokens },
+    },
+    model: effectiveModel,
     running: live.running,
     phase: live.phase,
     updatedAt: Math.max(state.fileMtimeMs, live.walMtimeMs, state.lastEventTime),

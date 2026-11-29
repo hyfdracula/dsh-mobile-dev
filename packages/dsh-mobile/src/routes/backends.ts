@@ -14,6 +14,8 @@ import type {
   BackendStreamEvent,
 } from '../backends/types.ts'
 import { readJson, send } from '../http-util.ts'
+import type { ContextUsage, SessionStats } from '../projections.ts'
+import { contextUsageFingerprint } from '../context-usage.ts'
 import { record } from '../state.ts'
 import { taskStepsFingerprint, type TaskStep } from '../task-steps.ts'
 import type { ChatMessage, ToolTrace } from '../transcript.ts'
@@ -104,6 +106,8 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
     let baseMessages: ChatMessage[] = []
     let liveAssistant: ChatMessage | null = null
     let tasks: TaskStep[] = []
+    let context: ContextUsage | null = null
+    let stats: SessionStats | null = null
     let running = driver.isRunning(rawId)
     let lastErr: { code: string; text: string; time: number } | null = null
     let lastPushedFp = ''
@@ -130,6 +134,8 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
         ask?.askId ?? '',
         lastErr?.text ?? '',
         taskStepsFingerprint(tasks),
+        contextUsageFingerprint(context),
+        stats ? `${String(stats.turns)}:${String(stats.steps)}:${String(stats.tokens.outputTokens)}` : '',
       ].join('|')
     }
 
@@ -140,6 +146,12 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
         running = resMsg.running
         if (Array.isArray(resMsg.tasks)) {
           tasks = resMsg.tasks
+        }
+        if (resMsg.context !== undefined) {
+          context = resMsg.context ?? null
+        }
+        if (resMsg.stats !== undefined) {
+          stats = resMsg.stats ?? null
         }
       } catch {
         // keep current base
@@ -192,7 +204,8 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
         lastTurn: null,
         lastErr,
         running,
-        context: null,
+        context,
+        stats,
         plan: { active: false, pending: false },
         queue: [],
         questions: buildAskPayload(driver, rawId),
@@ -504,7 +517,8 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
         running: data.running,
         model: data.model ? { provider: resolved.backend, model: data.model } : null,
         cwd: data.cwd ?? '',
-        context: null,
+        context: data.context ?? null,
+        stats: data.stats ?? null,
         plan: { active: false, pending: false },
         queue: [],
         questions: buildAskPayload(driver, rawId),
@@ -633,6 +647,10 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
 
     if (sub === 'stats' && method === 'GET') {
       const data = await driver.getMessages(rawId, { limit: 200 }).catch(() => null)
+      if (data?.stats) {
+        send(res, 200, { ok: true, stats: data.stats, context: data.context ?? null })
+        return true
+      }
       const msgs = data?.messages ?? []
       let userMsgs = 0
       let assistantMsgs = 0
@@ -646,8 +664,10 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
       }
       send(res, 200, {
         ok: true,
+        context: data?.context ?? null,
         stats: {
           turns: assistantMsgs,
+          steps: assistantMsgs,
           userMsgs,
           assistantMsgs,
           toolCalls,

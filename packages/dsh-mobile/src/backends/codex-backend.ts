@@ -6,7 +6,16 @@
  */
 import type { ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { join } from 'node:path'
+import {
+  buildContextUsage,
+  createEmptyContextBuckets,
+  estimateTextTokens,
+  type ContextRawBuckets,
+} from '../context-usage.ts'
+import type { ContextUsage, SessionStats } from '../projections.ts'
 import {
   applyTaskToolCall,
   cloneTaskSteps,
@@ -74,6 +83,14 @@ interface CodexRuntimeSession {
   activeTurnId: string
   liveAssistant: ChatMessage | null
   tasks: TaskStep[]
+  lastPromptTokens: number
+  contextWindow: number
+  liveStats: SessionStats | null
+  rolloutPath: string
+  rolloutSig: string
+  rolloutPromptTokens: number
+  rolloutWindow: number
+  rolloutStats: SessionStats | null
   pendingAsk: { ask: BackendPendingAsk; rpcId: number | string; method: string } | null
 }
 
@@ -99,11 +116,65 @@ function extractTextFromContent(content: unknown): string {
   return parts.join('\n')
 }
 
-function mapTurnsToMessages(turns: unknown, fallbackTime: number): { messages: ChatMessage[]; tasks: TaskStep[] } {
-  if (!Array.isArray(turns)) return { messages: [], tasks: [] }
+function findCodexRolloutFile(rawId: string): string {
+  const root = join(homedir(), '.codex', 'sessions')
+  if (!existsSync(root) || !rawId) return ''
+  const suffix = `${rawId}.jsonl`
+  const stack: string[] = [root]
+  let visited = 0
+  while (stack.length > 0 && visited < 400) {
+    const dir = stack.pop()!
+    visited++
+    try {
+      const ents = readdirSync(dir, { withFileTypes: true })
+      for (const ent of ents) {
+        const p = join(dir, ent.name)
+        if (ent.isDirectory()) {
+          stack.push(p)
+        } else if (ent.name.endsWith(suffix)) {
+          return p
+        }
+      }
+    } catch {
+      // ignore unreadable dirs
+    }
+  }
+  return ''
+}
+
+function readTailText(filePath: string, maxBytes: number): string {
+  const st = statSync(filePath)
+  const len = Math.min(st.size, maxBytes)
+  if (len <= 0) return ''
+  const fd = openSync(filePath, 'r')
+  try {
+    const buf = Buffer.allocUnsafe(len)
+    let got = 0
+    while (got < len) {
+      const n = readSync(fd, buf, got, len - got, st.size - len + got)
+      if (n <= 0) break
+      got += n
+    }
+    return buf.subarray(0, got).toString('utf8')
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function mapTurnsToMessages(
+  turns: unknown,
+  fallbackTime: number,
+): { messages: ChatMessage[]; tasks: TaskStep[]; buckets: ContextRawBuckets; turnsCount: number; stepsCount: number; toolCallsCount: number } {
+  const buckets = createEmptyContextBuckets()
+  if (!Array.isArray(turns)) {
+    return { messages: [], tasks: [], buckets, turnsCount: 0, stepsCount: 0, toolCallsCount: 0 }
+  }
   const out: ChatMessage[] = []
   let tasks: TaskStep[] = []
   let seq = 0
+  let turnsCount = 0
+  let stepsCount = 0
+  let toolCallsCount = 0
   for (const t of turns) {
     if (!t || typeof t !== 'object') continue
     const turnObj = t as Record<string, unknown>
@@ -134,6 +205,8 @@ function mapTurnsToMessages(turns: unknown, fallbackTime: number): { messages: C
         curAssistant = null
         const txt = extractTextFromContent(item.content) || (typeof item.text === 'string' ? item.text : '')
         if (txt.trim() !== '') {
+          turnsCount += 1
+          buckets.user += estimateTextTokens(txt)
           out.push({
             seq: ++seq,
             role: 'user',
@@ -148,6 +221,8 @@ function mapTurnsToMessages(turns: unknown, fallbackTime: number): { messages: C
         const a = ensureA()
         const txt = typeof item.text === 'string' ? item.text : extractTextFromContent(item.content)
         if (txt) {
+          stepsCount += 1
+          buckets.assistant += estimateTextTokens(txt)
           a.text = a.text ? `${a.text}\n${txt}` : txt
         }
         continue
@@ -163,6 +238,7 @@ function mapTurnsToMessages(turns: unknown, fallbackTime: number): { messages: C
         const body = extractTextFromContent(item.content)
         const combined = [summary, body].filter(Boolean).join('\n')
         if (combined) {
+          buckets.assistant += estimateTextTokens(combined)
           a.thinking = a.thinking ? `${a.thinking}\n${combined}` : combined
         }
         continue
@@ -171,7 +247,11 @@ function mapTurnsToMessages(turns: unknown, fallbackTime: number): { messages: C
       if (typ === 'commandExecution') {
         const a = ensureA()
         if (!a.tools) a.tools = []
+        toolCallsCount += 1
         const cmd = typeof item.command === 'string' ? item.command : 'shell'
+        buckets.tool_call += estimateTextTokens(cmd) + 12
+        const outTxt = typeof item.aggregatedOutput === 'string' ? item.aggregatedOutput : (typeof item.output === 'string' ? item.output : '')
+        if (outTxt) buckets.tool_result += estimateTextTokens(outTxt)
         const status = typeof item.status === 'string' ? item.status : ''
         const done = status !== 'inProgress' && status !== 'running'
         const ok = status !== 'failed' && status !== 'declined' && (item.exitCode === undefined || item.exitCode === 0)
@@ -199,6 +279,7 @@ function mapTurnsToMessages(turns: unknown, fallbackTime: number): { messages: C
       if (typ === 'fileChange' || typ === 'mcpToolCall' || typ === 'toolCall' || typ === 'webSearch') {
         const a = ensureA()
         if (!a.tools) a.tools = []
+        toolCallsCount += 1
         const name =
           typeof item.tool === 'string'
             ? item.tool
@@ -207,14 +288,18 @@ function mapTurnsToMessages(turns: unknown, fallbackTime: number): { messages: C
               : typ
         const taskMut = applyTaskToolCall(tasks, name, item.arguments)
         if (taskMut.changed) tasks = taskMut.tasks
-        const input =
+        const rawInputStr =
           item.arguments !== undefined
-            ? JSON.stringify(item.arguments).slice(0, 200)
+            ? JSON.stringify(item.arguments)
             : item.changes !== undefined
-              ? JSON.stringify(item.changes).slice(0, 200)
+              ? JSON.stringify(item.changes)
               : typeof item.query === 'string'
-                ? item.query.slice(0, 200)
-                : name
+                ? item.query
+                : ''
+        if (rawInputStr) buckets.tool_call += estimateTextTokens(rawInputStr) + 12
+        const rawOutStr = typeof item.output === 'string' ? item.output : (item.result !== undefined ? JSON.stringify(item.result) : '')
+        if (rawOutStr) buckets.tool_result += estimateTextTokens(rawOutStr)
+        const input = rawInputStr ? rawInputStr.slice(0, 200) : name
         const status = typeof item.status === 'string' ? item.status : ''
         const done = status !== 'inProgress' && status !== 'running'
         const ok = status !== 'failed' && status !== 'declined'
@@ -227,7 +312,7 @@ function mapTurnsToMessages(turns: unknown, fallbackTime: number): { messages: C
       }
     }
   }
-  return { messages: out, tasks }
+  return { messages: out, tasks, buckets, turnsCount, stepsCount, toolCallsCount }
 }
 
 export class CodexBackend implements AgentBackend {
@@ -283,11 +368,73 @@ export class CodexBackend implements AgentBackend {
         activeTurnId: '',
         liveAssistant: null,
         tasks: [],
+        lastPromptTokens: 0,
+        contextWindow: 0,
+        liveStats: null,
+        rolloutPath: '',
+        rolloutSig: '',
+        rolloutPromptTokens: 0,
+        rolloutWindow: 0,
+        rolloutStats: null,
         pendingAsk: null,
       }
       this.runtime.set(rawId, s)
     }
     return s
+  }
+
+  private refreshRolloutUsage(rt: CodexRuntimeSession): void {
+    try {
+      if (!rt.rolloutPath || !existsSync(rt.rolloutPath)) {
+        rt.rolloutPath = findCodexRolloutFile(rt.rawId)
+      }
+      if (!rt.rolloutPath) return
+      const st = statSync(rt.rolloutPath)
+      const sig = `${String(st.mtimeMs)}:${String(st.size)}`
+      if (sig === rt.rolloutSig) return
+      rt.rolloutSig = sig
+      const tail = readTailText(rt.rolloutPath, 128 * 1024)
+      const lines = tail.split(/\r?\n/)
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const line = lines[i]?.trim() ?? ''
+        if (!line || !line.includes('token_count')) continue
+        try {
+          const obj = JSON.parse(line) as Record<string, unknown>
+          const payload = obj.payload as Record<string, unknown> | undefined
+          if (payload?.type !== 'token_count') continue
+          const info = payload.info as Record<string, unknown> | undefined
+          if (!info) continue
+          const last = info.last_token_usage as Record<string, unknown> | undefined
+          const total = info.total_token_usage as Record<string, unknown> | undefined
+          const cw = Number(info.model_context_window ?? 0) || 0
+          const lastIn = Number(last?.input_tokens ?? 0) || 0
+          if (cw > 0) rt.rolloutWindow = cw
+          if (lastIn > 0) rt.rolloutPromptTokens = lastIn
+          if (total) {
+            const totIn = Number(total.input_tokens ?? 0) || 0
+            const cached = Number(total.cached_input_tokens ?? 0) || 0
+            const cwIn = Number(total.cache_write_input_tokens ?? 0) || 0
+            const outTok = Number(total.output_tokens ?? 0) || 0
+            rt.rolloutStats = {
+              turns: 0,
+              steps: 0,
+              toolCalls: 0,
+              tokens: {
+                uncachedInputTokens: Math.max(0, totIn - cached),
+                cacheReadTokens: cached,
+                cacheWriteTokens: cwIn,
+                outputTokens: outTok,
+              },
+            }
+          }
+          break
+        } catch {
+          // skip truncated line
+        }
+      }
+    } catch {
+      // ignore rollout read failure
+    }
   }
 
   private emit(rawId: string, ev: BackendStreamEvent): void {
@@ -575,6 +722,35 @@ export class CodexBackend implements AgentBackend {
       return
     }
 
+    if (msg.method === 'thread/tokenUsage/updated') {
+      const tu = (params.tokenUsage && typeof params.tokenUsage === 'object'
+        ? params.tokenUsage
+        : params) as Record<string, unknown>
+      const last = (tu.last && typeof tu.last === 'object' ? tu.last : null) as Record<string, unknown> | null
+      const total = (tu.total && typeof tu.total === 'object' ? tu.total : null) as Record<string, unknown> | null
+      const cw = Number(tu.modelContextWindow ?? params.modelContextWindow ?? 0) || 0
+      if (cw > 0) s.contextWindow = cw
+      const lastIn = Number(last?.inputTokens ?? last?.input_tokens ?? 0) || 0
+      if (lastIn > 0) s.lastPromptTokens = lastIn
+      if (total) {
+        const totIn = Number(total.inputTokens ?? total.input_tokens ?? 0) || 0
+        const cached = Number(total.cachedInputTokens ?? total.cached_input_tokens ?? 0) || 0
+        const outTok = Number(total.outputTokens ?? total.output_tokens ?? 0) || 0
+        s.liveStats = {
+          turns: 0,
+          steps: 0,
+          toolCalls: 0,
+          tokens: {
+            uncachedInputTokens: Math.max(0, totIn - cached),
+            cacheReadTokens: cached,
+            cacheWriteTokens: 0,
+            outputTokens: outTok,
+          },
+        }
+      }
+      return
+    }
+
     if (msg.method === 'turn/plan/updated' || msg.method === 'plan/updated') {
       const parsed = parseTaskStepArray(params.plan ?? params.steps ?? params.entries ?? params.items)
       s.tasks = parsed
@@ -789,6 +965,22 @@ export class CodexBackend implements AgentBackend {
     }
     const lim = opts?.limit && opts.limit > 0 ? opts.limit : all.length
     const start = Math.max(0, all.length - lim)
+    this.refreshRolloutUsage(rt)
+    const promptTokens = Math.max(rt.lastPromptTokens, rt.rolloutPromptTokens)
+    const explicitWin = rt.contextWindow || rt.rolloutWindow
+    const context = buildContextUsage(promptTokens, rt.model || 'codex', mapped.buckets, explicitWin)
+    const baseTok = rt.liveStats?.tokens ?? rt.rolloutStats?.tokens ?? {
+      uncachedInputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    }
+    const stats: SessionStats = {
+      turns: mapped.turnsCount,
+      steps: Math.max(mapped.stepsCount, mapped.turnsCount),
+      toolCalls: mapped.toolCallsCount,
+      tokens: { ...baseTok },
+    }
     return {
       messages: all.slice(start),
       total: all.length,
@@ -798,6 +990,8 @@ export class CodexBackend implements AgentBackend {
       running: rt.running,
       asking: rt.pendingAsk !== null,
       tasks,
+      context,
+      stats,
     }
   }
 

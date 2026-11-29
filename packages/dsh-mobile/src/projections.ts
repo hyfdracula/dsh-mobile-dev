@@ -3,9 +3,16 @@
  */
 import { record } from './state.ts'
 
+export interface ContextBreakdownItem {
+  key: string
+  label: string
+  tokens: number
+}
+
 export interface ContextUsage {
   used: number
   window: number
+  breakdown?: ContextBreakdownItem[]
 }
 
 export interface TokenUsage {

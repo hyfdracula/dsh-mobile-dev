@@ -9,6 +9,12 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
+import {
+  buildContextUsage,
+  createEmptyContextBuckets,
+  estimateTextTokens,
+} from '../context-usage.ts'
+import type { ContextUsage, SessionStats } from '../projections.ts'
 import { applyTaskToolCall, cloneTaskSteps, type TaskStep } from '../task-steps.ts'
 import type { ChatMessage, ToolTrace } from '../transcript.ts'
 import {
@@ -93,6 +99,8 @@ interface ParsedClaudeFile {
   preview: string
   messages: ChatMessage[]
   tasks: TaskStep[]
+  context: ContextUsage | null
+  stats: SessionStats
 }
 
 function extractUserText(content: unknown): string {
@@ -121,12 +129,21 @@ function parseClaudeJsonl(filePath: string, fullHistory: boolean): ParsedClaudeF
   const messages: ChatMessage[] = []
   let tasks: TaskStep[] = []
   const toolIndex = new Map<string, ToolTrace>()
+  const skillToolIds = new Set<string>()
+  const buckets = createEmptyContextBuckets()
+  const stats: SessionStats = {
+    turns: 0,
+    steps: 0,
+    toolCalls: 0,
+    tokens: { uncachedInputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  }
+  let lastPromptTokens = 0
 
   let raw = ''
   try {
     raw = readFileSync(filePath, 'utf8')
   } catch {
-    return { sessionId, title: 'Claude 会话', cwd: homedir(), model: '', preview: '', messages: [], tasks: [] }
+    return { sessionId, title: 'Claude 会话', cwd: homedir(), model: '', preview: '', messages: [], tasks: [], context: null, stats }
   }
 
   const lines = raw.split(/\r?\n/)
@@ -173,6 +190,16 @@ function parseClaudeJsonl(filePath: string, fullHistory: boolean): ParsedClaudeF
               if (tc) {
                 tc.status = b.is_error === true ? 'err' : 'ok'
               }
+              if (fullHistory) {
+                const resStr = typeof b.content === 'string'
+                  ? b.content
+                  : (b.content !== undefined ? JSON.stringify(b.content) : '')
+                if (resStr) {
+                  const tok = estimateTextTokens(resStr)
+                  if (tid && skillToolIds.has(tid)) buckets.skill += tok
+                  else buckets.tool_result += tok
+                }
+              }
             } else if (b.type === 'text' && typeof b.text === 'string' && b.text.trim() !== '') {
               onlyToolResults = false
             }
@@ -185,6 +212,8 @@ function parseClaudeJsonl(filePath: string, fullHistory: boolean): ParsedClaudeF
       if (!title) title = txt.replace(/\s+/g, ' ').slice(0, 48)
       if (!preview) preview = txt.replace(/\s+/g, ' ').slice(0, 120)
       if (fullHistory) {
+        stats.turns += 1
+        buckets.user += estimateTextTokens(txt)
         messages.push({
           seq: ++seq,
           role: 'user',
@@ -198,6 +227,21 @@ function parseClaudeJsonl(filePath: string, fullHistory: boolean): ParsedClaudeF
     if (typ === 'assistant') {
       if (typeof msgObj.model === 'string' && msgObj.model.trim() !== '') {
         model = msgObj.model.trim()
+      }
+      if (fullHistory) {
+        stats.steps += 1
+        const usage = msgObj.usage && typeof msgObj.usage === 'object' ? (msgObj.usage as Record<string, unknown>) : null
+        if (usage) {
+          const inTok = Number(usage.input_tokens ?? 0) || 0
+          const crTok = Number(usage.cache_read_input_tokens ?? 0) || 0
+          const cwTok = Number(usage.cache_creation_input_tokens ?? 0) || 0
+          const outTok = Number(usage.output_tokens ?? 0) || 0
+          stats.tokens.uncachedInputTokens += inTok
+          stats.tokens.cacheReadTokens += crTok
+          stats.tokens.cacheWriteTokens += cwTok
+          stats.tokens.outputTokens += outTok
+          if (inTok + crTok + cwTok > 0) lastPromptTokens = inTok + crTok + cwTok
+        }
       }
       const content = msgObj.content
       let text = ''
@@ -217,6 +261,12 @@ function parseClaudeJsonl(filePath: string, fullHistory: boolean): ParsedClaudeF
             const tid = typeof b.id === 'string' ? b.id : `cl-t-${seq}`
             const name = typeof b.name === 'string' ? b.name : 'tool'
             if (fullHistory) {
+              stats.toolCalls += 1
+              const inJson = b.input !== undefined ? JSON.stringify(b.input) : ''
+              if (inJson) {
+                buckets.tool_call += estimateTextTokens(inJson) + 12
+                if (name === 'Skill' || /skill\.md/i.test(inJson)) skillToolIds.add(tid)
+              }
               const taskMut = applyTaskToolCall(tasks, name, b.input)
               if (taskMut.changed) tasks = taskMut.tasks
             }
@@ -235,6 +285,8 @@ function parseClaudeJsonl(filePath: string, fullHistory: boolean): ParsedClaudeF
         preview = text.replace(/\s+/g, ' ').trim().slice(0, 120)
       }
       if (fullHistory && (text.trim() !== '' || thinking.trim() !== '' || tools.length > 0)) {
+        if (text) buckets.assistant += estimateTextTokens(text)
+        if (thinking) buckets.assistant += estimateTextTokens(thinking)
         const prev = messages[messages.length - 1]
         if (prev && prev.role === 'assistant' && !text && !thinking && tools.length > 0) {
           prev.tools = [...(prev.tools ?? []), ...tools]
@@ -252,6 +304,7 @@ function parseClaudeJsonl(filePath: string, fullHistory: boolean): ParsedClaudeF
     }
   }
 
+  const context = fullHistory ? buildContextUsage(lastPromptTokens, model, buckets) : null
   return {
     sessionId,
     title: title || 'Claude 会话',
@@ -260,6 +313,8 @@ function parseClaudeJsonl(filePath: string, fullHistory: boolean): ParsedClaudeF
     preview,
     messages,
     tasks,
+    context,
+    stats,
   }
 }
 
@@ -451,6 +506,8 @@ export class ClaudeBackend implements AgentBackend {
     const fp = this.locateSessionFile(rawId)
     let all: ChatMessage[] = []
     let tasks: TaskStep[] = []
+    let context: ContextUsage | null = null
+    let stats: SessionStats | null = null
     let model = rt?.model ?? ''
     let cwd = rt?.cwd ?? homedir()
 
@@ -458,6 +515,8 @@ export class ClaudeBackend implements AgentBackend {
       const parsed = parseClaudeJsonl(fp, true)
       all = parsed.messages
       tasks = parsed.tasks
+      context = parsed.context
+      stats = parsed.stats
       if (parsed.model) model = parsed.model
       if (parsed.cwd) cwd = parsed.cwd
       if (rt) {
@@ -504,6 +563,8 @@ export class ClaudeBackend implements AgentBackend {
       running: rt?.running === true,
       asking: false,
       tasks,
+      context,
+      stats,
     }
   }
 

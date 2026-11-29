@@ -35,6 +35,7 @@ import {
   type SessionRow,
 } from '../projections.ts'
 import { hashText, record } from '../state.ts'
+import { buildContextUsage, type ContextRawBuckets } from '../context-usage.ts'
 import { taskStepsFingerprint, type TaskStep } from '../task-steps.ts'
 import {
   applyCompactMode,
@@ -260,6 +261,9 @@ export function createSessionRoutes(deps: SessionRouteDeps): SessionRoutesBundle
         let total = 0
         let firstSeq = 0
         let tasks: TaskStep[] = []
+        let histContext: ContextUsage | null = null
+        let histBuckets: ContextRawBuckets | null = null
+        let histModel = ''
 
         if (zstdDecompressSync !== undefined) {
           const file = findSessionFile(sessionId)
@@ -271,6 +275,9 @@ export function createSessionRoutes(deps: SessionRouteDeps): SessionRoutesBundle
               lastErr = hist.lastErr
               byteOffset = hist.byteOffset
               tasks = hist.tasks
+              histContext = hist.context
+              histBuckets = hist.contextBuckets
+              histModel = hist.contextModel
               total = all.length
               firstSeq = all.length > 0 ? (all[0]?.seq ?? 0) : 0
             } catch {
@@ -296,6 +303,11 @@ export function createSessionRoutes(deps: SessionRouteDeps): SessionRoutesBundle
           } catch {
             // keep defaults
           }
+        }
+        if (context !== null && histBuckets !== null) {
+          context = buildContextUsage(context.used, histModel, histBuckets, context.window) ?? context
+        } else if (context === null && histContext !== null) {
+          context = histContext
         }
 
         const plan = await readPlanState(sessionId, projectedPlan, false)
@@ -603,7 +615,16 @@ export function createSessionRoutes(deps: SessionRouteDeps): SessionRoutesBundle
       const before = Number.isFinite(beforeRaw) ? Math.max(Math.trunc(beforeRaw), 0) : 0
       const compact = url.searchParams.get('compact') === '1' || url.searchParams.get('compact') === 'true'
 
-      const { messages: all, stats, lastTurn, lastErr, tasks } = historyOf(file)
+      const {
+        messages: all,
+        stats,
+        lastTurn,
+        lastErr,
+        tasks,
+        context: histContext,
+        contextBuckets,
+        contextModel,
+      } = historyOf(file)
       let tokens = stats.tokens
       let running = false
       let context: ContextUsage | null = null
@@ -624,6 +645,11 @@ export function createSessionRoutes(deps: SessionRouteDeps): SessionRoutesBundle
         } catch {
           // keep event-derived fallback
         }
+      }
+      if (context !== null) {
+        context = buildContextUsage(context.used, contextModel, contextBuckets, context.window) ?? context
+      } else if (histContext !== null) {
+        context = histContext
       }
       const plan = await readPlanState(sessionId, projectedPlan, false)
       const rawPage = since > 0

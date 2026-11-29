@@ -277,6 +277,8 @@ export struct ChatPage {
     this.initialMaxSeq = Number.MAX_SAFE_INTEGER;
     this.seenSeqs.clear();
     this.tasks = [];
+    this.ctx = null;
+    this.stats = null;
     this.pinKeyboard();
     this.titleNow = this.param.title;
     Marks.clear(this.param.id);
@@ -828,6 +830,7 @@ export struct ChatPage {
       this.asks = qs === undefined || qs.active === undefined ? [] : qs.active;
       this.applyTasks(r.tasks);
       if (r.context !== undefined && r.context !== null) this.ctx = r.context;
+      if (r.stats !== undefined && r.stats !== null) this.stats = r.stats;
       if (r.plan !== undefined) this.planActive = r.plan.active === true;
       if (this.err !== '') this.err = '';
       if (r.total !== this.total || r.messages.length > 0) {
@@ -2003,6 +2006,7 @@ export struct ChatPage {
       hasCtx: this.ctx !== null,
       ctxUsed: this.ctx !== null ? this.ctx.used : 0,
       ctxWindow: this.ctx !== null ? this.ctx.window : 0,
+      ctxBreakdown: this.ctx !== null && this.ctx.breakdown !== undefined ? this.ctx.breakdown : [],
       hasStats: this.stats !== null,
       stats: this.stats !== null ? this.stats : EMPTY_STATS,
       msgs: this.msgs,
@@ -2656,7 +2660,7 @@ export struct ChatPage {
                 .width('100%')
 
                 Row() {
-                  if (this.sessionCaps().goalMode) {
+                  if (this.sessionCaps().goalMode || this.ctx !== null) {
                     ContextPill({
                       hasCtx: this.ctx !== null,
                       pct: this.ctxPct(),
@@ -2665,7 +2669,9 @@ export struct ChatPage {
                         this.statsOn = true;
                       }
                     })
+                  }
 
+                  if (this.sessionCaps().goalMode) {
                     Stack() {
                       Image($r('app.media.ic_goal'))
                         .width(17)
@@ -2692,6 +2698,7 @@ export struct ChatPage {
                       .backgroundColor(Tokens.accentSoft)
                       .borderRadius(Tokens.rPill)
                       .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                      .margin({ left: this.ctx !== null ? 8 : 0 })
                       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                       .onClick(() => {
                         Haptics.tap();

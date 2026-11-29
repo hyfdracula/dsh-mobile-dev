@@ -311,10 +311,18 @@ export interface Message {
   tools?: ToolStep[];
 }
 
-/** 上下文占用：宿主 token-meter 投影（used 为下一次请求的 prompt 估算，window 为路由容量）。 */
+/** 上下文窗口分类构成项（工具结果 / 模型回复 / 工具调用 / 压缩摘要 / Skill / 子代理通知 / 系统与工具定义 / 用户消息） */
+export interface ContextBreakdownItem {
+  key: string;
+  label: string;
+  tokens: number;
+}
+
+/** 上下文占用：宿主 token-meter 投影或外部引擎原生转录实测（used 为当前活跃上下文估算，window 为模型容量）。 */
 export interface ContextUsage {
   used: number;
   window: number;
+  breakdown?: ContextBreakdownItem[];
 }
 
 /** 电脑端待发送队列里的一条 */

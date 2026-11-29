@@ -235,6 +235,8 @@ export class AntigravityBackend extends AcpSessionBackend {
         running,
         asking: cache.pendingAsk !== null,
         tasks,
+        context: disk.context,
+        stats: disk.stats,
       }
     }
     return await super.getMessages(rawId, opts)
