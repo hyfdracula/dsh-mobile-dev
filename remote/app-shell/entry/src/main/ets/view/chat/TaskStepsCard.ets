@@ -13,6 +13,7 @@ import { Tokens } from '../../common/Tokens';
 export struct TaskStepsCard {
   @Prop tasks: TaskStep[] = [];
   @Prop running: boolean = false;
+  onDismiss: () => void = () => {};
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = true;
   @StorageLink('textScale') textScale: number = 1;
@@ -21,12 +22,68 @@ export struct TaskStepsCard {
   @State private expanded: boolean = false;
   @State private stepsEntered: boolean = true;
   @State private chevronTrigger: number = -1;
+  @State private swipeX: number = 0;
+  @State private dismissing: boolean = false;
+  private crossedDismiss: boolean = false;
   private enterTimer: number = -1;
+  private dismissTimer: number = -1;
 
   aboutToDisappear(): void {
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
+    }
+    if (this.dismissTimer >= 0) {
+      clearTimeout(this.dismissTimer);
+      this.dismissTimer = -1;
+    }
+  }
+
+  private canSwipeDismiss(): boolean {
+    return this.allDone() || !this.running;
+  }
+
+  private swipeOpacity(): number {
+    if (this.dismissing) {
+      return 0;
+    }
+    if (this.swipeX <= 0) {
+      return 1;
+    }
+    const ratio: number = 1 - this.swipeX / 240;
+    return ratio < 0.2 ? 0.2 : ratio;
+  }
+
+  private commitSwipeDismiss(): void {
+    if (this.dismissing) {
+      return;
+    }
+    this.dismissing = true;
+    Haptics.soft();
+    try {
+      this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
+        this.swipeX = 360;
+      });
+    } catch (_e) {
+      this.swipeX = 360;
+    }
+    if (this.dismissTimer >= 0) {
+      clearTimeout(this.dismissTimer);
+    }
+    this.dismissTimer = setTimeout(() => {
+      this.dismissTimer = -1;
+      this.onDismiss();
+    }, 150);
+  }
+
+  private resetSwipePosition(): void {
+    this.crossedDismiss = false;
+    try {
+      this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
+        this.swipeX = 0;
+      });
+    } catch (_e) {
+      this.swipeX = 0;
     }
   }
 
@@ -202,13 +259,20 @@ export struct TaskStepsCard {
         .height(18)
         .margin({ right: 8 })
 
-        Text(this.headerTitle())
+        Text(this.swipeX >= 92 ? '松手清除任务卡片' : this.headerTitle())
           .fontSize(13 * this.textScale)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.allDone() && !this.expanded ? Tokens.ok : Tokens.fg)
+          .fontColor(this.swipeX >= 92 ? Tokens.dim : (this.allDone() && !this.expanded ? Tokens.ok : Tokens.fg))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
+
+        if (this.allDone() && !this.expanded && this.swipeX < 92) {
+          Text('右滑清除')
+            .fontSize(10.5)
+            .fontColor(Tokens.dim2)
+            .margin({ left: 6 })
+        }
 
         Row({ space: 1 }) {
           Text(String(this.doneCount()))
@@ -379,6 +443,54 @@ export struct TaskStepsCard {
     .border(Mat.glassRimBorder(this.hdsOn))
     .shadow(Mat.glassFloatShadow(this.hdsOn))
     .clip(true)
+    .translate({ x: this.swipeX })
+    .opacity(this.swipeOpacity())
+    .gesture(
+      PanGesture({ direction: PanDirection.Horizontal, distance: 10 })
+        .onActionStart(() => {
+          this.crossedDismiss = false;
+        })
+        .onActionUpdate((ev: GestureEvent) => {
+          if (this.dismissing) {
+            return;
+          }
+          const dx: number = ev.offsetX;
+          if (dx <= 0) {
+            this.swipeX = 0;
+            this.crossedDismiss = false;
+            return;
+          }
+          if (this.canSwipeDismiss()) {
+            this.swipeX = dx;
+            const over: boolean = dx >= 92;
+            if (over && !this.crossedDismiss) {
+              this.crossedDismiss = true;
+              Haptics.tap();
+            } else if (!over && this.crossedDismiss) {
+              this.crossedDismiss = false;
+            }
+          } else {
+            // 运行中任务提供轻微阻尼提示，松手回弹，防误划关闭
+            const resist: number = dx * 0.22;
+            this.swipeX = resist > 28 ? 28 : resist;
+          }
+        })
+        .onActionEnd((ev: GestureEvent) => {
+          if (this.dismissing) {
+            return;
+          }
+          if (this.canSwipeDismiss() && (this.swipeX >= 92 || (ev.velocityX > 520 && this.swipeX >= 36))) {
+            this.commitSwipeDismiss();
+          } else {
+            this.resetSwipePosition();
+          }
+        })
+        .onActionCancel(() => {
+          if (!this.dismissing) {
+            this.resetSwipePosition();
+          }
+        })
+    )
     .transition(Motion.panelTransition(this.motionMode))
   }
 }

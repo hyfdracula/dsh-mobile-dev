@@ -94,11 +94,18 @@ export interface AcpAgentTemplate {
   description: string
 }
 
+export interface BackendModelEffort {
+  id: string
+  name: string
+}
+
 export interface BackendModelOption {
   id: string
   name: string
   provider: string
   description?: string
+  efforts?: BackendModelEffort[]
+  defaultEffort?: string
 }
 
 export interface BackendProbeResult {
@@ -203,6 +210,7 @@ export interface BackendMessagesResult {
   total: number
   hasMore: boolean
   model?: string
+  reasoningEffort?: string
   cwd?: string
   running: boolean
   asking: boolean
@@ -231,7 +239,7 @@ export interface AgentBackend {
   getAsk(rawId: string): BackendAskState
   answerAsk(rawId: string, askId: string, answers: Record<string, string>): Promise<boolean>
   listModels(): Promise<BackendModelOption[]>
-  setModel?(rawId: string, model: string): Promise<boolean>
+  setModel?(rawId: string, model: string, reasoningEffort?: string): Promise<boolean>
   renameSession?(rawId: string, title: string): Promise<boolean>
   archiveSession?(rawId: string, archived: boolean): Promise<boolean>
   pinSession?(rawId: string, pinned: boolean): Promise<boolean>

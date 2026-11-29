@@ -3,6 +3,8 @@
 本文档面向所有参与或接手 **Agent Mobile** 项目的开发者与 AI 编码智能体。阅读本文档即可完整掌握项目的核心目标、全栈架构、视觉与物理动效语言、编码铁律、历史高频深坑以及构建发版规程。
 
 > 版本进度与近期变更流水请参阅根目录 [HANDOFF.md](../HANDOFF.md)；本文档聚焦长期稳定的工程设计与避坑准则。
+>
+> **常驻维护铁律（所有 Agent 必守）**：每完成一项功能迭代、问题修复或架构重构任务后，**必须**同步更新本文档（补充新增模块职责、产品/交互约定变更与新踩到的工程深坑）以及根目录 `HANDOFF.md`；如涉及项目级铁律变化，同步更新 `AGENTS.md` 与 `CLAUDE.md`，确保后续接手的任何 Agent 都能完整继承上下文、不重复踩坑。
 
 ---
 
@@ -63,11 +65,16 @@
 | 引擎 ID | 发现与历史读取方式 | 实时执行与管理通道 | 配套增强桥接（可选） |
 | :--- | :--- | :--- | :--- |
 | `dsh` | 增量解压 `~/.dsh/sessions/**/session.v4.jsonl.zstd` + `ctl.list()` 内存投影 | DSH `sessionController` 原生接口 + `220ms` SSE 增量推送 | 原生内置，无需外部 Hook |
-| `antigravity` | 增量读取 `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl` + 只读 SQLite `conversations/<id>.db` + `annotations/*.pbtxt` | `agy acp --app-data-dir antigravity --dangerously-skip-permissions` + 官方 `ConversationService`（回退 `.pbtxt`） | `~/.gemini/config/plugins/agent-mobile-bridge/`（上报 `LS_ADDRESS`/`CSRF` 与工具事件） |
+| `antigravity` | 优先增量读取 `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript_full.jsonl`（24 MiB 窗口，消除紧凑日志截断）+ 只读 SQLite `conversations/<id>.db`（3.5s 运行态防抖）+ `annotations/*.pbtxt` | `agy acp --app-data-dir antigravity --dangerously-skip-permissions` + `agy models` 基础模型/推理强度分组 + 官方 `ConversationService`（回退 `.pbtxt`）+ 手机回合双源缓冲兜底 | `~/.gemini/config/plugins/agent-mobile-bridge/`（上报 `LS_ADDRESS`/`CSRF` 与单源实时工具提示） |
 | `codex` | `thread/list`（含已归档）+ `thread/read` + rollout token 统计 | 优先池化复用 `codex --enable codex_hooks app-server --listen ws://127.0.0.1:0 --ws-auth capability-token`（`/healthz` 探活，回退 `stdio`） | `~/.codex/hooks.json` 无损合并（实时事件 + 手机远程审批） |
 | `claude` | 扫描 `~/.claude/projects/**/*.jsonl`（按 `mtime:size` 缓存摘要）+ `externalSessionMeta` | `claude -p --output-format stream-json --verbose --include-partial-messages --resume <id>` | `~/.claude/settings.json` 无损合并 `hooks`（桌面终端同步 + 远程审批） |
 | `opencode` | 优先调 `opencode serve` REST `/session`，回退 CLI/ACP | 按需拉起复用 `opencode serve --port 0 --hostname 127.0.0.1 --pure`（Basic 随机密码 + 15 分钟空闲回收，回退 ACP） | `~/.config/opencode/plugins/agent-mobile-bridge.js`（兼容 v1/v2 插件签名） |
 | 自定义 ACP | ACP `session/list` + `session/load` 串行队列 | `custom-acp-backend.ts` 通用 JSON-RPC 2.0 over stdio | 视具体 CLI 而定 |
+
+### 2.3 跨引擎统一队列、大附件投递与草稿持久化
+- **外部引擎统一待发送队列**：`gateway/src/routes/backends.ts` 为全部外部引擎（Antigravity / Codex / Claude / OpenCode / 自定义 ACP）维护会话级 `externalQueues`（支持运行中 `queue` 排队 / `steer` 插队、幂等去重、重排、编辑、撤回、立即插发，并在回合 `done` 与 `900ms` 巡检时自动续发），与 DSH 队列协议及手机端 `PendingBoard` 完全对齐。
+- **36 MiB 附件投递通道**：外部引擎 `/messages`、`/send`、`/outbox` 与公网 E2EE `/api/e2ee` 统一采用 `36 MiB`（`MAX_UPLOAD_BYTES` / `MAX_RPC_BODY_BYTES`）请求体上限，支持携带多张高分辨率图片与文字直接投递或排队。
+- **按会话持久化附件草稿**：客户端 `Drafts.ets` 除纯文本草稿外，还通过内存即时缓存 + `filesDir/draft_att/` 会话 JSON 文件（LRU 保留最近 12 个会话，单会话上限 22 MiB）持久化未发送的图片与文件附件，跨所有引擎退出重进聊天页均不丢失。
 
 ---
 
@@ -106,24 +113,26 @@
 3. **聊天页软键盘物理耦合与底部堆栈 `one by one` 排排队动效**：
    - **气泡无限次物理耦合**：`ChatPage` 的 `List` 底部占位高度固定使用静息安全边距 `padForKb(0)`（绝不随键盘高度变化触发列表重排），聊天气泡通过 Rosen GPU `.translate({ y: -this.kbVisualLift })` 跟随键盘升降，并配合 `List.onScrollFrameBegin` 在键盘展开态平滑消费顶部下拉/底部上推余量，确保连续点击输入框与收起键盘任意多次均 1:1 物理耦合、零锚点丢失、零累积漂移。
    - **底部堆栈方向感知依次跟随（`one by one`）**：底部从上到下依次为 `沉底按钮 ScrollBottomFab -> 待发送抽屉 PendingBoard -> 任务步骤卡 TaskStepsCard -> 计划模式横幅 PlanModeBanner -> 输入框 Composer`。键盘弹起上推时，上层先行避让、下层紧随推进（`0ms -> 10ms -> 18ms -> 34ms -> 48ms -> 60ms`）；键盘收起回落时，下层先行归位、上层依次轻落（`0ms -> 16ms -> 32ms -> 48ms -> 58ms -> 72ms`），全程零卡片重叠且任意半途帧可平滑打断反向。
-   - **容器显隐与队列行级联**：切换计划模式、更新待发队列/附件、自动收起已完成任务步骤均须包裹在 `animateTo(Motion.flagshipSpring(), ...)` 中；`ScrollBottomFab` 固定 `baseBottom` 并通过 `.translate({ y: -liftY }).animation(Motion.kbSlotAnim(34))` 自动弹性跟随堆栈高度变化；展开 `PendingBoard` 或 `TaskStepsCard` 时，内部行项通过 `Motion.oneByOneAnim(idx, ...)` 依次错拍入列。
+   - **容器显隐、已完成任务卡右滑清除与队列行级联**：切换计划模式、更新待发队列/附件、展示或清除任务步骤卡均须包裹在 `animateTo(Motion.flagshipSpring(), ...)` 中；`ScrollBottomFab` 固定 `baseBottom` 并通过 `.translate({ y: -liftY }).animation(Motion.kbSlotAnim(34))` 自动弹性跟随堆栈高度变化；展开 `PendingBoard` 或 `TaskStepsCard` 时，内部行项通过 `Motion.oneByOneAnim(idx, ...)` 依次错拍入列；已完成的 `TaskStepsCard` 默认保留在输入框上方，用户可通过水平右滑 `PanGesture` 跟手渐隐清除（滑动过 `92vp` 触发震动反馈并切换「松手清除任务卡片」提示，清除结果按步骤签名经 `Drafts` 持久化记忆至出现新任务；任务仍在运行时右滑仅给 `28vp` 弹性阻尼回弹以防误清）。
 
 ---
 
 ## 5. 血泪避坑录（必读）
 
-### 5.1 HarmonyOS 6 / ArkTS 十大深坑
+### 5.1 HarmonyOS 6 / ArkTS 十二大深坑
 
 1. **`systemMaterial(ImmersiveMaterial)` 作用域白名单坑**
    - **现象**：在普通 `Column` / `Stack` / 自定义浮层上调用 `.systemMaterial(...)` 完全无模糊、变成透明底或死黑块。
    - **根因与解法**：HarmonyOS 6 原生 `ImmersiveMaterial` 仅在 `HdsNavigation.titleBar`、`HdsTabs` 底栏、`bindPopup`、`bindSheet` 及系统弹窗作用域内由系统合成器激活；作用域外的页面悬浮控件（输入框、沉底键、任务步骤卡、待发抽屉等）**必须**改用 `.backgroundEffect(Mat.glassEffect(...))`。
 
-2. **冷启动微闪与首帧布局跳变五连坑**
-   - **现象**：深色模式下冷启动瞬间闪白/灰底，或进入首页 100~300ms 后整个会话列表向下猛跳一截。
+2. **冷启动微闪与首帧布局跳变七连坑**
+   - **现象**：深色模式下冷启动瞬间闪白/灰底，或进入首页时出现轻微合成器闪烁、顶栏晚到 170ms 弹入、会话列表向下猛跳一截。
    - **根因与解法**：
      - 必须同时提供 `resources/base/element/color.json`（`#E9EDF4`）与 `resources/dark/element/color.json`（`#0A0C10`）中的 `start_window_background`；
-     - `EntryAbility.onWindowStageCreate` 必须在 `windowStage.loadContent('pages/Index')` **之前**通过 `preferences.getPreferencesSync` 同步读取保存的主题并调用 `applyTheme(...)` 与 `win.setWindowBackgroundColor(Tokens.bg)`；
-     - `Theme.applyTheme` 仅在 `prevDark !== undefined && prevDark !== dark` 时才递增 `themeRev`，禁止在冷启动首帧无故递增 `themeRev` 导致 `Index.ets` 的 `ForEach([this.themeRev])` 卸载重挂整棵首页树；
+     - `EntryAbility.setupWindowAndLoad` 必须为 `async`：先同步读取主题并调用 `Theme.applyTheme(...)`、`win.setWindowBackgroundColor(Tokens.bg)`、`SafeArea.preloadSavedInsets(ctx)`、`SafeArea.attach(win)`，再 `await Promise.all([setWindowLayoutFullScreen(true), setWindowSystemBarEnable(['status']), SafeArea.syncSystemBarAsync(...)])` 并调用 `SafeArea.refreshInsets(win)` 与 `Adaptive.attach(win)`，**全部完成后再调用 `windowStage.loadContent('pages/Index')`**（特别注意 `SafeArea.attach(win)` 必须在 `syncSystemBarAsync` 之前执行，否则后者会因 `mainWin` 未绑定而提前返回）；
+     - `Theme.applyTheme` 必须严格幂等（记录 `hasAppliedColorMode` / `lastAppliedColorMode` / `lastAppliedMode` / `lastAppliedDark`），避免 `Index.aboutToAppear` 重复调用 `setColorMode` / `Mat.invalidate` / `setWindowBackgroundColor` 触发窗口合成器二次重绘微闪，且仅在深浅态真正翻转（`prevDark !== undefined && prevDark !== dark`）时递增 `themeRev`；
+     - `Index.ets` 最外层根 `Stack` 显式绑定 `.backgroundColor(this.themeBg)` 防止页面过渡空帧透底；
+     - `SessionHeaderBar` 与 `SessionList` 维护 `coldMountDone` 标志，冷启动首帧跳过 28ms 空白等待与 170ms 顶栏错峰横扫（保持单帧协同渲染，同时保留切 Tab 时的灵动动效）；
      - 首屏顶栏加密状态（`linkEncrypted`）与会话列表智能体筛选栏（`dsh_mobile_previews` 中的 `cached_backends_v1`）必须在首帧同步水合，杜绝异步返回后插入 `42vp` 筛选条把列表整体往下顶。
 
 3. **软键盘双重避让与 `isAtEnd()` 竞态毒化坑**
@@ -156,7 +165,15 @@
     - 错误码 `1000900010`：调试或发布 Profile（`.p7b`）未勾选 Push Kit 权益或被无权益证书重签；
     - 错误码 `1000900013`：设备或模拟器开启了跨区系统代理导致连接华为推送网关被拒。
 
-### 5.2 Windows 电脑端网关与多引擎八大深坑
+11. **流式回复底部气泡跳变与上方气泡闪现坑**
+    - **现象**：Antigravity 等引擎流式输出或工具轮次频繁刷新时，聊天流最底端气泡剧烈上下跳变，甚至瞬间露出上方历史气泡正文。
+    - **根因与解法**：ArkUI `ForEach` 若使用包含 `text.length` / `tools` 摘要的键值，每次文本增长都会导致尾部 `ListItem` 被销毁并重新创建，产生约 40ms 高度塌陷把上方气泡顶入视口；解法是将已落定历史消息放于 `ForEach`（`historyMsgs()`），将活跃尾部消息拆出为 `ForEach` 之外的**独立常驻 `ListItem()`** 原地更新 `@Prop`，并配合 `ChatHelpers.mergeMessageList(base, incoming, isRunning)` 拦截流式期间的瞬时正文置空回退。
+
+12. **待发图片退出丢失与 Markdown 残缺 `<>` 渲染坑**
+    - **现象**：聊天输入框导入图片后退出对话再重进，待发图片全部消失；部分回复中出现裸露的 `<https://...>`、`<br>`、`&lt;` 或 `<truncated N bytes>`。
+    - **根因与解法**：`ChatPage` 的 `pendImgs` / `pendFiles` 必须接入 `Drafts.ets`（内存即时缓存 + `filesDir/draft_att/` 按会话 JSON 落盘，LRU 上限 12 会话），跨全部引擎退出重进自动恢复、发送成功后清空；`Md.ets` 必须补齐 GFM 自动链接（`<https://...>` / `<mailto:...>`）、`<br>`/`<br/>` 换行、行内代码外 HTML 实体解码及 `<truncated N bytes>` 兜底清理。
+
+### 5.2 Windows 电脑端网关与多引擎十一大深坑
 
 1. **Windows CLI 子进程派生与进程树清理坑**
    - Windows 下 npm 全局命令多为 `.cmd` / `.ps1` 批处理包装，直接 `child_process.spawn('claude', ...)` 会报 `ENOENT` 或 `EINVAL`；所有外部 CLI 必须经 `gateway/src/backends/process-util.ts` 的 `resolveCliCommand` 解析真实入口并经 `spawnCli` 启动，中断或超时回收必须调用 `killProcessTree`（`taskkill /T /F`）清理整棵子进程树。
@@ -167,12 +184,15 @@
 3. **OpenCode 守护服务复用与非 ASCII 工作目录坑**
    - 逐条消息冷启 `opencode` CLI 极慢；`opencode-backend.ts` 优先拉起 `opencode serve --port 0 --hostname 127.0.0.1 --pure`（内存随机密码 Basic 鉴权 + 15 分钟空闲回收）。注意 HTTP 请求头不可直接裸放中文路径，工作区路径必须经 `x-opencode-directory: encodeURIComponent(cwd)` 传递；配套插件须同时兼容 OpenCode v1 `(input, output)` 与 v2 `{ event }` 钩子协议。
 
-4. **Antigravity 桌面端会话对齐与双轨同步坑**
-   - 启动 `agy acp` 必须检测 `~/.gemini/antigravity` 并自动传入 `--app-data-dir antigravity`，否则手机新建或续聊会落入空白默认目录，与桌面端会话割裂；
-   - 实时运行态通过 Node 内置 `node:sqlite` 只读查询 `conversations/<id>.db` 的 `steps` 表（`status=2` 区分 `step_type=15` 思考与 `step_type=132` 工具执行），结合 `transcript.jsonl` 字节偏移增量读取；工作区 URI 形如 `file:///d%3A/...` 必须解码还原为标准 `D:\...` 盘符路径。
+4. **Antigravity 桌面端会话对齐、模型切换、全量转录与双轨同步坑**
+   - **会话目录对齐与 `agy models` 参数差异**：启动 `agy acp` 必须检测 `~/.gemini/antigravity` 并自动传入 `--app-data-dir antigravity`，否则手机新建或续聊会落入空白默认目录；但 **`agy models` 不接受 `--app-data-dir` 参数**（传入会直接退出码 1 返回空列表），拉取模型目录时必须仅执行 `agy models`。
+   - **优先读取全量转录 `transcript_full.jsonl`**：紧凑版 `transcript.jsonl` 会在长回复正文里写入字面量 `<truncated N bytes>` 导致手机端显示残缺 `<>` 片段；`antigravity-transcript.ts` 必须优先读取 `transcript_full.jsonl`（窗口 `24 MiB`，中段定位后跳至首个换行符防断行），同时避免了上下文统计与消息读取双份扫盘。
+   - **运行态防抖与 Hook 单源合并**：只读 SQLite `conversations/<id>.db`（`status=2` 区分 `step_type=15` 思考与 `step_type=132` 工具执行）必须加 `RUNNING_HYSTERESIS_MS = 3500` 滞回防抖防止步骤切换瞬间锁竞争导致 `running` 闪烁；`agent-mobile-bridge` 的 `PreToolUse`/`PostToolUse` 必须通过 `setAntigravityBridgeLiveHint` 合并进磁盘主快照，**严禁**再为桌面端回合发独立 `tool` 事件制造第二个竞争的 `liveAssistant` 气泡；工作区 URI `file:///d%3A/...` 必须解码还原为标准 `D:\...` 盘符路径。
+   - **模型分组与用户选型防覆盖**：`agy models` 返回的 27 个展平 `model-effort` 变体需按基础模型聚合成 11 个基础模型 + `efforts: [low, medium, high, xhigh]` 推理强度选项；切换模型时调用 `session/set_model` 并尽力同步 `session/set_config_option`（`model` + `thought_level`）；`AcpSessionCache` 必须记录 `pinnedModel` / `pinnedEffort` / `pinnedModelAt` / `appliedProcessModel`，严禁 `getMessages()` 用历史 `disk.model` 无条件覆盖用户刚选定的模型（仅在 `disk.updatedAt > pinnedModelAt + 3000` 时同步磁盘新回合模型）。
+   - **手机回合双源兜底与桌面 IDE 缓存边界**：`AntigravityBackend` 通过 `phoneTurnBuffer` 兜底刚在手机端发出的 ACP 用户/助手消息，确保退出重进手机绝不因 `transcript_full.jsonl` 刷盘延迟而丢失消息；同时需知晓桌面端已打开的 Antigravity IDE 语言服务将活跃会话缓存在内存中，不会在纯切页时热重载外部 ACP 写入的 SQLite 记录（桌面端重启或新建会话时可见）。
 
-5. **任务步骤清单卡在“进行中”或跨轮残留坑**
-   - 许多大模型在完成最后一个步骤直接输出总结时，会省略最后一次把 `in_progress` 改为 `done` 的工具调用；网关各引擎统一在回合无错正常结束时调用 `settleTasksOnTurnEnd(tasks, true)`（仅当存在 `in_progress` 且无 `pending`/`failed` 时自动归档为 `done`），并在下一轮真实用户提问到达时通过 `shouldResetTasksOnNewUserTurn(tasks)` 自动清空已终结的旧步骤；手机端 `ChatPage` 同时以 `retiredTaskSig` 记录已自动退场的完结清单指纹，防止后续轮询/SSE 帧将其反复拉起。
+5. **任务步骤清单收尾归档与右滑清除坑**
+   - 许多大模型在完成最后一个步骤直接输出总结时，会省略最后一次把 `in_progress` 改为 `done` 的工具调用；网关各引擎统一在回合无错正常结束时调用 `settleTasksOnTurnEnd(tasks, true)`（仅当存在 `in_progress` 且无 `pending`/`failed` 时自动归档为 `done`），并在下一轮真实用户提问到达时通过 `shouldResetTasksOnNewUserTurn(tasks)` 自动清空已终结的旧步骤；手机端 `ChatPage` 保留已完成的 `TaskStepsCard` 供用户查阅，并通过 `Drafts.setDismissedTaskSig` 持久化用户右滑清除的清单指纹，避免后续 SSE/轮询帧将其反复拉回。
 
 6. **DSH Zstd 日志半帧边界与实时性坑**
    - DSH 会话日志 `session.v4.jsonl.zstd` 由连续 Zstd 压缩帧拼接而成。`transcript.ts` 的 `decodeZstdFrames` 在遇到末尾正在写入的半帧时必须将 `consumedBytes` 停在该半帧起始偏移等待下一轮补齐；同时 `routes/sessions.ts` 在运行态优先合并 `ctl.list()` 的内存投影（`liveTasks` / `agents.tasks` / `context`）并以 `220ms` 周期推送 SSE，避免等待磁盘刷帧造成前端感知滞后。
@@ -182,6 +202,18 @@
 
 8. **本地 Bridge 安全边界**
    - `/api/bridge/*` 路由仅允许本机回环套接字（`127.0.0.1` / `::1`）且拒绝含代理转发头（`X-Forwarded-For` 等）的请求，强制校验 `~/.dsh/bridge-secret.key`（权限 `0600`）常量时间比对，严禁将 Bridge 接口暴露到局域网或公网隧道。
+
+9. **外部引擎图文投递 HTTP 413 体积上限坑**
+   - **现象**：在 Antigravity 或其他外部引擎带图片加文字发送消息时报错 `HTTP 413 body too large (limit 1048576 bytes)`。
+   - **根因与解法**：`readJson(req)` 未传上限参数时默认仅 `1 MiB`（`1048576` 字节），单张手机相册图片转 Base64 即可超过 1 MiB；`routes/backends.ts` 的 `POST /messages`、`/send`、`/outbox` 必须显式传入 `MAX_UPLOAD_BYTES`（`36 MiB`），且 `routes/e2ee.ts` 的 `MAX_RPC_BODY_BYTES` 必须同步提升至 `36 MiB`，同时 `/outbox` 须调用 `saveMobileFiles` 落盘附件。
+
+10. **外部引擎运行中排队与自动续发坑**
+    - **现象**：外部引擎运行中发送消息被客户端拦截或报 409，无法像 DSH 一样使用待发送队列。
+    - **根因与解法**：`routes/backends.ts` 维护会话级 `externalQueues`、`queueSubscribers` 与 `900ms` 自动续发巡检（外加 `done` 事件即时续发），完整对齐 DSH 的 `/queue`、`reorder`、`drop`、`edit`、`fire` 路由与 `queue`/`steer` 模式，并将真实 `queue` 随 `GET /messages` 和 SSE `event: update` 推送给客户端；客户端 `ChatPage.ets` 不再按引擎类型拦截排队发送。
+
+11. **SSE 运行态瞬时收缩保护坑**
+    - **现象**：外部引擎运行期间磁盘重写或瞬时读取异常导致 `GET /messages` 返回的条数短时缩水或尾部文本变空，引发客户端闪烁。
+    - **根因与解法**：`routes/backends.ts` 的 `loadBase()` 在 `driver.isRunning(rawId)` 期间禁止用条数变少或尾部非空文本变空的瞬时快照覆写已稳定的 `baseMessages`，保底消息流单调递增不倒退。
 
 ---
 
@@ -222,3 +254,10 @@ $hap = "D:\project\agent-mobile\app-shell\entry\build\dev\outputs\default\entry-
 3. **正式主仓与 npm 禁令（`patch === 0`，`channel: 'release'`）**：
    - **除非用户明确下达发布中/大正式版（如 `3.3.0`）的指令**，任何 Agent 严禁触碰正式主仓 `hyfdracula/dsh-mobile`、`hyfdracula/dsh-mobile-connect` 或执行 `npm publish`。
    - **严禁在桌面存放或复制任何 `.hap` 安装包**（临时上传文件统一走系统临时目录并在脚本内清理）。
+
+### 6.4 常驻文档同步义务（每次完成任务必做）
+每完成一项功能迭代、问题修复或架构改造任务，在执行 `push-dev.ps1` 或收尾交付前，**必须**完成以下文档维护闭环：
+1. 更新 `docs/DEVELOPMENT.md`：同步最新模块职责、协议/UI 约定变更，并将本次新排查出的根因与避坑准则追加至第 5 节避坑录；
+2. 更新 `HANDOFF.md`：记录最新版本号、提交 SHA、安装包体积与 SHA-256 及改动摘要；
+3. 如本次任务变更了全项目工程红线、构建命令或发版流程，同步更新根目录 `AGENTS.md` 与 `CLAUDE.md`；
+4. 所有同步至公开开发仓的文档同样严守零 Emoji、零密钥、零本机用户路径铁律。

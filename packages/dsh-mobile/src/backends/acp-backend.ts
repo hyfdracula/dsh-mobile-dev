@@ -39,6 +39,10 @@ export interface AcpSessionCache {
   cwd: string
   updatedAt: number
   model: string
+  pinnedModel: string
+  pinnedEffort: string
+  pinnedModelAt: number
+  appliedProcessModel: string
   messages: ChatMessage[]
   tasks: TaskStep[]
   loaded: boolean
@@ -99,6 +103,21 @@ export abstract class AcpSessionBackend implements AgentBackend {
     return []
   }
 
+  protected normalizeModelsCatalog(raw: BackendModelOption[]): BackendModelOption[] {
+    return raw
+  }
+
+  protected resolveModelTarget(
+    model: string,
+    reasoningEffort?: string,
+  ): { acpModelId: string; baseModel?: string; thoughtLevel?: string } {
+    return { acpModelId: model.trim(), thoughtLevel: reasoningEffort?.trim() || undefined }
+  }
+
+  protected onPhoneTurnMessage(_rawId: string, _msg: ChatMessage): void {
+    // optional subclass hook for dual-source reconciliation
+  }
+
   protected normalizeSessionCwd(raw: string): string {
     let trimmed = raw.trim()
     if (!trimmed) return homedir()
@@ -139,8 +158,9 @@ export abstract class AcpSessionBackend implements AgentBackend {
       onPermissionRequest: (req) => this.handlePermission(req),
       onClose: () => {
         for (const s of this.sessions.values()) {
-          // 进程退出后需要重新 bind 到新子进程，但保留已拉取的历史消息缓存，不丢失聊天记录
+          // 进程退出后需要重新 bind 到新子进程，但保留已拉取的历史消息缓存与已固定模型，不丢失聊天记录
           s.boundToProcess = false
+          s.appliedProcessModel = ''
           if (s.running) {
             s.running = false
             this.emit(s.rawId, { type: 'done', running: false })
@@ -169,6 +189,10 @@ export abstract class AcpSessionBackend implements AgentBackend {
         cwd: cwd || homedir(),
         updatedAt: Date.now(),
         model: '',
+        pinnedModel: '',
+        pinnedEffort: '',
+        pinnedModelAt: 0,
+        appliedProcessModel: '',
         messages: [],
         tasks: [],
         loaded: false,
@@ -225,12 +249,13 @@ export abstract class AcpSessionBackend implements AgentBackend {
   }
 
   private captureModelsMetadata(cache: AcpSessionCache, raw: Record<string, unknown>): void {
-    if (typeof raw.model === 'string' && raw.model.trim() !== '') {
+    const keepPinned = cache.pinnedModel !== ''
+    if (!keepPinned && typeof raw.model === 'string' && raw.model.trim() !== '') {
       cache.model = raw.model.trim()
     }
     if (raw.models && typeof raw.models === 'object') {
       const m = raw.models as Record<string, unknown>
-      if (typeof m.currentModelId === 'string' && m.currentModelId.trim() !== '') {
+      if (!keepPinned && typeof m.currentModelId === 'string' && m.currentModelId.trim() !== '') {
         cache.model = m.currentModelId.trim()
       }
       if (Array.isArray(m.availableModels)) {
@@ -244,7 +269,7 @@ export abstract class AcpSessionBackend implements AgentBackend {
           }))
           .filter((x) => x.id !== '')
         if (parsed.length > 0) {
-          this.cachedModels = parsed
+          this.cachedModels = this.normalizeModelsCatalog(parsed)
         }
       }
     }
@@ -702,12 +727,19 @@ export abstract class AcpSessionBackend implements AgentBackend {
     }
     const client = this.ensureClient()
     await this.ensureSessionBound(rawId, cache)
-    if (opts?.model && opts.model.trim() !== '' && opts.model.trim() !== cache.model && this.capabilities.modelSwitch) {
-      try {
-        const switched = await client.setModel(rawId, opts.model.trim())
-        if (switched) cache.model = opts.model.trim()
-      } catch {
-        // ignore unsupported model switch during turn
+    const desiredModel = (opts?.model && opts.model.trim() !== '') ? opts.model.trim() : cache.pinnedModel
+    if (desiredModel !== '' && this.capabilities.modelSwitch) {
+      const target = this.resolveModelTarget(desiredModel, cache.pinnedEffort || undefined)
+      if (cache.appliedProcessModel !== target.acpModelId) {
+        try {
+          const switched = await client.setModel(rawId, target.acpModelId, target.baseModel, target.thoughtLevel)
+          if (switched) {
+            cache.model = target.acpModelId
+            cache.appliedProcessModel = target.acpModelId
+          }
+        } catch {
+          // ignore unsupported model switch during turn
+        }
       }
     }
 
@@ -733,12 +765,18 @@ export abstract class AcpSessionBackend implements AgentBackend {
       this.emit(rawId, { type: 'tasks', tasks: [], running: true })
     }
     const runId = `${this.id}-${Date.now()}`
-    cache.messages.push({
+    const imgCount = opts?.images?.length ?? 0
+    const userDisplayText = imgCount > 0
+      ? (text.trim() !== '' ? `${text.trim()}\n[已附带 ${String(imgCount)} 张图片]` : `[已附带 ${String(imgCount)} 张图片]`)
+      : text
+    const userMsg: ChatMessage = {
       seq: cache.messages.length + 1,
       role: 'user',
-      text,
+      text: userDisplayText,
       time: Date.now(),
-    })
+    }
+    cache.messages.push(userMsg)
+    this.onPhoneTurnMessage(rawId, userMsg)
     if (cache.title === this.defaultSessionTitle(true) || cache.title === this.defaultSessionTitle(false)) {
       cache.title = text.trim().slice(0, 36) || cache.title
     }
@@ -760,7 +798,17 @@ export abstract class AcpSessionBackend implements AgentBackend {
           throw firstErr
         }
         cache.boundToProcess = false
+        cache.appliedProcessModel = ''
         await this.ensureSessionBound(rawId, cache)
+        if (cache.pinnedModel !== '' && this.capabilities.modelSwitch) {
+          const target = this.resolveModelTarget(cache.pinnedModel, cache.pinnedEffort || undefined)
+          try {
+            const okM = await this.ensureClient().setModel(rawId, target.acpModelId, target.baseModel, target.thoughtLevel)
+            if (okM) cache.appliedProcessModel = target.acpModelId
+          } catch {
+            // best effort
+          }
+        }
         await this.ensureClient().prompt(rawId, promptBlocks)
       }
     }
@@ -768,6 +816,18 @@ export abstract class AcpSessionBackend implements AgentBackend {
     void runPrompt()
       .then(() => {
         cache.running = false
+        const finishedAssistant = cache.activeAssistant
+        if (finishedAssistant) {
+          if (finishedAssistant.tools) {
+            for (const t of finishedAssistant.tools) {
+              if (t.status === 'run') t.status = 'ok'
+            }
+          }
+          this.onPhoneTurnMessage(rawId, {
+            ...finishedAssistant,
+            tools: finishedAssistant.tools ? finishedAssistant.tools.map((t) => ({ ...t })) : undefined,
+          })
+        }
         cache.activeAssistant = null
         cache.updatedAt = Date.now()
         if (cache.tasks.length > 0) {
@@ -784,6 +844,10 @@ export abstract class AcpSessionBackend implements AgentBackend {
         const a = this.ensureActiveAssistant(cache)
         const notice = `[${this.label} 执行中断] ${msg}`
         a.text = a.text.trim() !== '' ? `${a.text}\n\n${notice}` : notice
+        this.onPhoneTurnMessage(rawId, {
+          ...a,
+          tools: a.tools ? a.tools.map((t) => ({ ...t })) : undefined,
+        })
         cache.activeAssistant = null
         cache.updatedAt = Date.now()
         this.emit(rawId, { type: 'error', error: msg, running: false })
@@ -861,7 +925,7 @@ export abstract class AcpSessionBackend implements AgentBackend {
       try {
         const list = await this.listModelsViaCliFallback()
         if (list.length > 0) {
-          this.cachedModels = list
+          this.cachedModels = this.normalizeModelsCatalog(list)
         }
         return this.cachedModels
       } catch {
@@ -874,16 +938,21 @@ export abstract class AcpSessionBackend implements AgentBackend {
     return await p
   }
 
-  async setModel(rawId: string, model: string): Promise<boolean> {
+  async setModel(rawId: string, model: string, reasoningEffort?: string): Promise<boolean> {
     if (!this.capabilities.modelSwitch) return false
     const client = this.ensureClient()
     const cache = this.getOrCreateCache(rawId)
     if (!cache.boundToProcess) {
       await this.ensureSessionBound(rawId, cache)
     }
-    const ok = await client.setModel(rawId, model)
+    const target = this.resolveModelTarget(model, reasoningEffort)
+    const ok = await client.setModel(rawId, target.acpModelId, target.baseModel, target.thoughtLevel)
     if (ok) {
-      cache.model = model
+      cache.model = target.acpModelId
+      cache.pinnedModel = target.acpModelId
+      cache.pinnedEffort = target.thoughtLevel ?? ''
+      cache.pinnedModelAt = Date.now()
+      cache.appliedProcessModel = target.acpModelId
     }
     return ok
   }

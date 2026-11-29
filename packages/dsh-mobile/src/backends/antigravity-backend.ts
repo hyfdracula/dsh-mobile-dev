@@ -20,7 +20,9 @@ import {
   probeAntigravityDiskActivity,
   readAntigravitySessionIndex,
   readAntigravityTranscript,
+  setAntigravityBridgeLiveHint,
 } from './antigravity-transcript.ts'
+import type { ChatMessage } from '../transcript.ts'
 import { killProcessTree, resolveCliCommand, spawnCli } from './process-util.ts'
 import {
   formatSessionId,
@@ -28,6 +30,7 @@ import {
   type BackendCapabilities,
   type BackendImageInput,
   type BackendMessagesResult,
+  type BackendModelEffort,
   type BackendModelOption,
   type BackendPendingAsk,
   type BackendSessionRow,
@@ -42,7 +45,7 @@ export const ANTIGRAVITY_CAPABILITIES: BackendCapabilities = {
   images: true,
   files: false,
   modelSwitch: true,
-  reasoningEffort: false,
+  reasoningEffort: true,
   planMode: false,
   goalMode: false,
   compact: false,
@@ -51,6 +54,19 @@ export const ANTIGRAVITY_CAPABILITIES: BackendCapabilities = {
   webConsole: false,
   renameSession: true,
   deleteSession: true,
+}
+
+const EFFORT_SUFFIX_RE = /^(.+)-(low|medium|high|xhigh)$/i
+const EFFORT_ORDER: readonly string[] = ['low', 'medium', 'high', 'xhigh']
+const EFFORT_LABELS: Record<string, string> = {
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra',
+}
+
+function normMsgText(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
 }
 
 export class AntigravityBackend extends AcpSessionBackend {
@@ -62,47 +78,208 @@ export class AntigravityBackend extends AcpSessionBackend {
   private bridgeBus: BridgeBus | null = null
   private readonly createdRawIds = new Set<string>()
   private readonly deletedRawIds = new Set<string>()
+  private readonly phoneTurnBuffer = new Map<string, ChatMessage[]>()
+  private readonly rawVariantByKey = new Map<string, string>()
+  private readonly groupedBaseIds = new Set<string>()
+  private readonly defaultEffortByBase = new Map<string, string>()
 
   attachBridgeBus(bus: BridgeBus): void {
     this.bridgeBus = bus
   }
 
+  protected override normalizeModelsCatalog(raw: BackendModelOption[]): BackendModelOption[] {
+    this.rawVariantByKey.clear()
+    this.groupedBaseIds.clear()
+    this.defaultEffortByBase.clear()
+
+    interface Bucket {
+      baseId: string
+      baseName: string
+      variants: Array<{ effort: string; rawId: string; rawName: string; desc?: string }>
+    }
+
+    const order: string[] = []
+    const buckets = new Map<string, Bucket>()
+    const standalone = new Map<string, BackendModelOption>()
+
+    for (const item of raw) {
+      const m = EFFORT_SUFFIX_RE.exec(item.id)
+      if (!m) {
+        if (!standalone.has(item.id)) {
+          standalone.set(item.id, { ...item, efforts: [], defaultEffort: '' })
+          order.push(`S:${item.id}`)
+        }
+        continue
+      }
+      const baseId = (m[1] as string).toLowerCase()
+      const effort = (m[2] as string).toLowerCase()
+      const cleanName = item.name.replace(/\s*\((low|medium|high|xhigh|extra)\)\s*$/i, '').trim() || baseId
+      let b = buckets.get(baseId)
+      if (!b) {
+        b = { baseId, baseName: cleanName, variants: [] }
+        buckets.set(baseId, b)
+        order.push(`G:${baseId}`)
+      }
+      if (!b.variants.some((v) => v.effort === effort)) {
+        b.variants.push({ effort, rawId: item.id, rawName: item.name, desc: item.description })
+      }
+    }
+
+    const out: BackendModelOption[] = []
+    for (const token of order) {
+      if (token.startsWith('S:')) {
+        const s = standalone.get(token.slice(2))
+        if (s) out.push(s)
+        continue
+      }
+      const b = buckets.get(token.slice(2))
+      if (!b) continue
+      if (b.variants.length <= 1) {
+        const only = b.variants[0]
+        if (only) {
+          out.push({
+            id: only.rawId,
+            name: only.rawName,
+            provider: this.id,
+            description: only.desc,
+            efforts: [],
+            defaultEffort: '',
+          })
+        }
+        continue
+      }
+      b.variants.sort((a, c) => {
+        const ia = EFFORT_ORDER.indexOf(a.effort)
+        const ic = EFFORT_ORDER.indexOf(c.effort)
+        return (ia < 0 ? 99 : ia) - (ic < 0 ? 99 : ic)
+      })
+      const efforts: BackendModelEffort[] = []
+      for (const v of b.variants) {
+        this.rawVariantByKey.set(`${b.baseId}|${v.effort}`, v.rawId)
+        efforts.push({ id: v.effort, name: EFFORT_LABELS[v.effort] ?? v.effort })
+      }
+      const defEff = b.variants.some((v) => v.effort === 'high')
+        ? 'high'
+        : (b.variants.some((v) => v.effort === 'medium') ? 'medium' : (b.variants[0]?.effort ?? ''))
+      this.groupedBaseIds.add(b.baseId)
+      this.defaultEffortByBase.set(b.baseId, defEff)
+      out.push({
+        id: b.baseId,
+        name: b.baseName,
+        provider: this.id,
+        description: b.variants[0]?.desc,
+        efforts,
+        defaultEffort: defEff,
+      })
+    }
+    return out
+  }
+
+  private presentModelSelection(rawModel: string): { model: string; reasoningEffort: string } {
+    const trimmed = rawModel.trim()
+    if (!trimmed) return { model: '', reasoningEffort: '' }
+    const m = EFFORT_SUFFIX_RE.exec(trimmed)
+    if (m) {
+      const baseId = (m[1] as string).toLowerCase()
+      const effort = (m[2] as string).toLowerCase()
+      if (this.groupedBaseIds.has(baseId) || this.cachedModels.length === 0) {
+        return { model: baseId, reasoningEffort: effort }
+      }
+    }
+    if (this.groupedBaseIds.has(trimmed.toLowerCase())) {
+      const baseId = trimmed.toLowerCase()
+      return { model: baseId, reasoningEffort: this.defaultEffortByBase.get(baseId) ?? '' }
+    }
+    return { model: trimmed, reasoningEffort: '' }
+  }
+
+  protected override resolveModelTarget(
+    model: string,
+    reasoningEffort?: string,
+  ): { acpModelId: string; baseModel?: string; thoughtLevel?: string } {
+    const cleanModel = model.trim()
+    const cleanEffort = (reasoningEffort ?? '').trim().toLowerCase()
+    const m = EFFORT_SUFFIX_RE.exec(cleanModel)
+    if (m) {
+      const baseId = (m[1] as string).toLowerCase()
+      const eff = cleanEffort || (m[2] as string).toLowerCase()
+      const mapped = this.rawVariantByKey.get(`${baseId}|${eff}`) ?? `${baseId}-${eff}`
+      return { acpModelId: mapped, baseModel: baseId, thoughtLevel: eff }
+    }
+    const lower = cleanModel.toLowerCase()
+    if (cleanEffort) {
+      const mapped = this.rawVariantByKey.get(`${lower}|${cleanEffort}`) ?? `${cleanModel}-${cleanEffort}`
+      return { acpModelId: mapped, baseModel: cleanModel, thoughtLevel: cleanEffort }
+    }
+    if (this.groupedBaseIds.has(lower)) {
+      const defEff = this.defaultEffortByBase.get(lower) ?? 'high'
+      const mapped = this.rawVariantByKey.get(`${lower}|${defEff}`) ?? `${cleanModel}-${defEff}`
+      return { acpModelId: mapped, baseModel: cleanModel, thoughtLevel: defEff }
+    }
+    return { acpModelId: cleanModel, baseModel: cleanModel }
+  }
+
+  protected override onPhoneTurnMessage(rawId: string, msg: ChatMessage): void {
+    const textNorm = normMsgText(msg.text)
+    if (!textNorm && !msg.thinking && (!msg.tools || msg.tools.length === 0)) return
+    let buf = this.phoneTurnBuffer.get(rawId)
+    if (!buf) {
+      buf = []
+      this.phoneTurnBuffer.set(rawId, buf)
+    }
+    buf.push({
+      ...msg,
+      tools: msg.tools ? msg.tools.map((t) => ({ ...t })) : undefined,
+    })
+    if (buf.length > 20) {
+      buf.splice(0, buf.length - 20)
+    }
+  }
+
   handleBridgeHookEvent(ev: BridgeHookEvent): void {
     if (ev.backend !== 'antigravity' || !ev.rawId) return
     const cache = this.getOrCreateCache(ev.rawId, ev.cwd)
-    if (ev.model) cache.model = ev.model
+    if (ev.model && (!cache.pinnedModel || Date.now() > cache.pinnedModelAt + 3000)) {
+      cache.model = ev.model
+    }
     cache.updatedAt = Date.now()
 
     if (ev.event === 'Stop') {
-      cache.running = false
-      this.emit(ev.rawId, { type: 'done', running: false })
-      this.triggerNotify(ev.rawId, 'done', ev.terminationReason === 'ERROR' ? 'error' : 'completed')
+      setAntigravityBridgeLiveHint(ev.rawId, { running: false })
+      // 若当前没有本机手机发起的 ACP 回合在跑，再发出桌面端完成通知
+      if (!super.isRunning(ev.rawId)) {
+        cache.running = false
+        this.emit(ev.rawId, { type: 'done', running: false })
+        this.triggerNotify(ev.rawId, 'done', ev.terminationReason === 'ERROR' ? 'error' : 'completed')
+      }
       return
     }
 
     if (ev.event === 'PreToolUse' && ev.toolName) {
-      this.emit(ev.rawId, {
-        type: 'tool',
+      setAntigravityBridgeLiveHint(ev.rawId, {
+        running: true,
         toolId: ev.toolId,
         toolName: ev.toolName,
         toolInput: ev.toolInput,
-        toolStatus: 'running',
-        running: true,
+        toolStatus: 'run',
       })
+      // 桌面端执行工具时只驱动磁盘快照刷新，避免在 routes/backends.ts 生成第二个冲突的 liveAssistant 气泡
+      this.emit(ev.rawId, { type: 'status', running: true })
       return
     }
 
     if (ev.event === 'PostToolUse' && ev.toolName) {
-      this.emit(ev.rawId, {
-        type: 'tool',
+      setAntigravityBridgeLiveHint(ev.rawId, {
+        running: true,
         toolId: ev.toolId,
         toolName: ev.toolName,
-        toolStatus: ev.error ? 'error' : 'done',
-        running: true,
+        toolStatus: ev.error ? 'err' : 'ok',
       })
+      this.emit(ev.rawId, { type: 'status', running: true })
       return
     }
 
+    setAntigravityBridgeLiveHint(ev.rawId, { running: true })
     this.emit(ev.rawId, { type: 'status', running: true })
   }
 
@@ -217,6 +394,7 @@ export class AntigravityBackend extends AcpSessionBackend {
     })
     const localOk = deleteAntigravityLocalArtifacts(rawId)
     this.sessions.delete(rawId)
+    this.phoneTurnBuffer.delete(rawId)
     this.createdRawIds.delete(rawId)
     this.deletedRawIds.add(rawId)
     invalidateAntigravitySessionIndex()
@@ -307,7 +485,11 @@ export class AntigravityBackend extends AcpSessionBackend {
         row.running = true
       }
       if (disk.model && !row.model) {
-        row.model = { provider: this.id, model: disk.model, reasoningEffort: '' }
+        const pm = this.presentModelSelection(disk.model)
+        row.model = { provider: this.id, model: pm.model || disk.model, reasoningEffort: pm.reasoningEffort }
+      } else if (row.model && row.model.model) {
+        const pm = this.presentModelSelection(row.model.model)
+        row.model = { provider: this.id, model: pm.model || row.model.model, reasoningEffort: pm.reasoningEffort || row.model.reasoningEffort }
       }
       if (disk.preview) {
         row.preview = disk.preview
@@ -363,13 +545,63 @@ export class AntigravityBackend extends AcpSessionBackend {
     const disk = readAntigravityTranscript(rawId)
     const bridgeRunning = this.bridgeBus?.isSessionRunningViaBridge('antigravity', rawId) === true
     if (disk !== null && disk.messages.length > 0) {
-      if (disk.model) cache.model = disk.model
+      // 用户在手机显式切换并固定了模型时，只有桌面端确实执行了更新的回合才允许被 disk.model 覆盖
+      const allowDiskModel =
+        cache.pinnedModel === ''
+        || (disk.updatedAt > 0 && disk.updatedAt > cache.pinnedModelAt + 3000)
+      if (disk.model && allowDiskModel) {
+        cache.model = disk.model
+        if (cache.pinnedModel !== '' && disk.model !== cache.pinnedModel) {
+          cache.pinnedModel = ''
+          cache.pinnedEffort = ''
+        }
+      }
       if (disk.updatedAt > cache.updatedAt) cache.updatedAt = disk.updatedAt
       cache.loaded = true
 
-      // 若同时存在本机手机发起的流式回合，把未落盘的实时增量拼到末尾，避免闪回
       const merged = disk.messages.slice()
       const running = cache.running || disk.running || bridgeRunning
+
+      // 合并手机经 ACP 发出但尚未写入 transcript_full.jsonl 的回合，防止退出重进聊天后消息消失
+      const buffered = this.phoneTurnBuffer.get(rawId)
+      if (buffered && buffered.length > 0) {
+        const recentDisk = merged.slice(-16)
+        const unmatched: ChatMessage[] = []
+        for (const pm of buffered) {
+          const pNorm = normMsgText(pm.text)
+          const matchedInDisk = recentDisk.some((dm) => {
+            if (dm.role !== pm.role) return false
+            const dNorm = normMsgText(dm.text)
+            if (pNorm === '' || dNorm === '') return false
+            if (dNorm === pNorm) return true
+            if (pNorm.length >= 12 && (dNorm.includes(pNorm.slice(0, 60)) || pNorm.includes(dNorm.slice(0, 60)))) {
+              return true
+            }
+            return false
+          })
+          if (!matchedInDisk) {
+            unmatched.push(pm)
+          }
+        }
+        if (unmatched.length === 0 && !cache.running) {
+          this.phoneTurnBuffer.delete(rawId)
+        } else {
+          // 若末尾是占位空助手气泡，先移除再按序补齐真实手机回合
+          const lastM = merged[merged.length - 1]
+          if (lastM && lastM.role === 'assistant' && lastM.text.trim() === '' && unmatched.length > 0) {
+            merged.pop()
+          }
+          for (const u of unmatched) {
+            merged.push({
+              ...u,
+              seq: merged.length + 1,
+              tools: u.tools ? u.tools.map((t) => ({ ...t })) : undefined,
+            })
+          }
+        }
+      }
+
+      // 若同时存在本机手机发起的流式回合，把未落盘的实时增量拼到末尾，避免闪回
       if (cache.running && cache.activeAssistant) {
         const live = cache.activeAssistant
         const tail = merged[merged.length - 1]
@@ -387,11 +619,14 @@ export class AntigravityBackend extends AcpSessionBackend {
       const tasks = cache.running && cache.tasks.length > 0
         ? cloneTaskSteps(cache.tasks)
         : (disk.tasks.length > 0 ? disk.tasks : cloneTaskSteps(cache.tasks))
+      const rawEffectiveModel = cache.pinnedModel || cache.model || disk.model || ''
+      const presented = this.presentModelSelection(rawEffectiveModel)
       return {
         messages: merged.slice(start),
         total: merged.length,
         hasMore: start > 0,
-        model: cache.model || disk.model || undefined,
+        model: presented.model || undefined,
+        reasoningEffort: presented.reasoningEffort || undefined,
         cwd: cache.cwd,
         running,
         asking: this.getAsk(rawId).pending !== null,
@@ -400,7 +635,13 @@ export class AntigravityBackend extends AcpSessionBackend {
         stats: disk.stats,
       }
     }
-    return await super.getMessages(rawId, opts)
+    const baseRes = await super.getMessages(rawId, opts)
+    const presented = this.presentModelSelection(cache.pinnedModel || baseRes.model || '')
+    return {
+      ...baseRes,
+      model: presented.model || baseRes.model,
+      reasoningEffort: presented.reasoningEffort || undefined,
+    }
   }
 
   protected override async listModelsViaCliFallback(): Promise<BackendModelOption[]> {

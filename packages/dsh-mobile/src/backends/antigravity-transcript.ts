@@ -29,7 +29,8 @@ import type { ChatMessage, ToolTrace } from '../transcript.ts'
 const MAX_CACHE_ENTRIES = 24
 const MAX_THINKING_CHARS = 4000
 const RECENT_WAL_MS = 90_000
-const MAX_RECENT_READ_BYTES = 16 * 1024 * 1024
+const MAX_RECENT_READ_BYTES = 24 * 1024 * 1024
+const RUNNING_HYSTERESIS_MS = 3_500
 
 interface SqliteDbLike {
   prepare(sql: string): { all(...args: unknown[]): Array<Record<string, unknown>> }
@@ -102,18 +103,43 @@ interface ParsedSessionState {
   walCacheSize: number
   walCacheState: AntigravityLiveState | null
   walCacheFromGrace: boolean
+  lastRunningTrueAt: number
+}
+
+interface BridgeLiveHint {
+  running: boolean
+  toolId?: string
+  toolName?: string
+  toolInput?: string
+  toolStatus?: 'run' | 'ok' | 'err'
+  updatedAt: number
 }
 
 const cache = new Map<string, ParsedSessionState>()
 const abortedAtMap = new Map<string, number>()
+const bridgeLiveHints = new Map<string, BridgeLiveHint>()
+
+/** 供 agent-mobile-bridge Hook 写入实时工具执行提示（合并进权威磁盘快照，避免与 SSE 产生双气泡竞争）。 */
+export function setAntigravityBridgeLiveHint(
+  rawId: string,
+  hint: { running: boolean; toolId?: string; toolName?: string; toolInput?: string; toolStatus?: 'run' | 'ok' | 'err' },
+): void {
+  if (!hint.running) {
+    bridgeLiveHints.delete(rawId)
+    return
+  }
+  bridgeLiveHints.set(rawId, { ...hint, updatedAt: Date.now() })
+}
 
 /** 记录会话被用户主动中断的时刻，立即清除运行中缓存，防止中断后残留「正在思考」态。 */
 export function markAntigravityAborted(rawId: string): void {
   abortedAtMap.set(rawId, Date.now())
+  bridgeLiveHints.delete(rawId)
   const st = cache.get(rawId)
   if (st) {
     st.walCacheState = null
     st.walCacheFromGrace = false
+    st.lastRunningTrueAt = 0
   }
 }
 
@@ -127,11 +153,22 @@ function baseAntigravityDir(): string {
 }
 
 export function antigravityTranscriptPath(rawId: string): string {
+  const full = antigravityFullTranscriptPath(rawId)
+  try {
+    if (existsSync(full) && statSync(full).size > 0) return full
+  } catch {
+    // fallback to compact transcript
+  }
   return join(baseAntigravityDir(), 'brain', rawId, '.system_generated', 'logs', 'transcript.jsonl')
 }
 
 function antigravityFullTranscriptPath(rawId: string): string {
   return join(baseAntigravityDir(), 'brain', rawId, '.system_generated', 'logs', 'transcript_full.jsonl')
+}
+
+function sanitizeCompactTruncation(text: string): string {
+  if (!text.includes('<truncated ')) return text
+  return text.replace(/<truncated\s+\d+\s+bytes>/gi, '…')
 }
 
 interface FullContextCacheState {
@@ -459,7 +496,7 @@ function ingestTranscriptLine(state: ParsedSessionState, rawLine: string): void 
     state.turnTokensIn = 0
     state.turnTokensOut = 0
 
-    const rawContent = typeof obj.content === 'string' ? obj.content : ''
+    const rawContent = typeof obj.content === 'string' ? sanitizeCompactTruncation(obj.content) : ''
     const mediaArr = Array.isArray(obj.media) ? obj.media : []
     const text = extractUserText(rawContent, mediaArr.length)
     state.lastStepType = 'USER_INPUT'
@@ -532,7 +569,7 @@ function ingestTranscriptLine(state: ParsedSessionState, rawLine: string): void 
       }
     }
 
-    const content = typeof obj.content === 'string' ? obj.content : ''
+    const content = typeof obj.content === 'string' ? sanitizeCompactTruncation(obj.content) : ''
     if (content.trim() !== '') {
       a.text = a.text.trim() !== '' ? `${a.text}\n\n${content}` : content
     }
@@ -663,15 +700,44 @@ function probeSqliteLiveState(rawId: string, state?: ParsedSessionState): Antigr
           fromGrace = true
         }
       }
+      // 若最新步已明确不是终态且距上次确认 running 不足 3.5 秒，保持 running 防闪烁（避免步骤衔接间隙抖动）
+      if (
+        !running
+        && state
+        && state.lastRunningTrueAt > 0
+        && now - state.lastRunningTrueAt < RUNNING_HYSTERESIS_MS
+        && !(
+          state.lastStepType === 'PLANNER_RESPONSE'
+          && state.lastStepStatus === 'DONE'
+          && !state.lastStepHasTools
+          && ageMs > 1_200
+        )
+      ) {
+        running = true
+        phase = state.pendingToolIndices.length > 0 ? 'tool' : 'thinking'
+        fromGrace = true
+      }
       const res: AntigravityLiveState = { running, phase, walMtimeMs, maxStepIdx }
       if (state) {
         state.walCacheMtime = walMtimeMs
         state.walCacheSize = walSize
         state.walCacheState = res
         state.walCacheFromGrace = fromGrace
+        if (running && !fromGrace) {
+          state.lastRunningTrueAt = now
+        }
       }
       return res
     } catch {
+      // SQLite 短暂锁冲突时，若 3.5 秒内刚确认过运行态，平滑保持不跳变
+      if (state && state.lastRunningTrueAt > 0 && now - state.lastRunningTrueAt < RUNNING_HYSTERESIS_MS) {
+        return {
+          running: true,
+          phase: state.pendingToolIndices.length > 0 ? 'tool' : 'thinking',
+          walMtimeMs,
+          maxStepIdx: state.walCacheState?.maxStepIdx ?? 0,
+        }
+      }
       // 锁冲突或旧版 Node 无 node:sqlite 时回退到时间窗启发式
     } finally {
       try {
@@ -1147,18 +1213,27 @@ export function readAntigravityTranscript(rawId: string): AntigravityTranscriptS
       walCacheSize: 0,
       walCacheState: null,
       walCacheFromGrace: false,
+      lastRunningTrueAt: 0,
     }
   }
 
   if (st.size > state.byteOffset) {
-    // 极大文件首次读取时只取末尾 16MB 防止内存抖动
+    // 极大文件首次读取时只取末尾 24MB，并精准跳到首条完整换行后防止截断半行污染
+    let seekedMidFile = false
     if (state.byteOffset === 0 && st.size > MAX_RECENT_READ_BYTES) {
       state.byteOffset = st.size - MAX_RECENT_READ_BYTES
+      seekedMidFile = true
     }
-    const delta = readBytes(filePath, state.byteOffset, st.size - state.byteOffset)
+    let delta = readBytes(filePath, state.byteOffset, st.size - state.byteOffset)
     state.byteOffset = st.size
     state.fileSize = st.size
     state.fileMtimeMs = st.mtimeMs
+    if (seekedMidFile) {
+      const firstNl = delta.indexOf('\n')
+      if (firstNl >= 0) {
+        delta = delta.slice(firstNl + 1)
+      }
+    }
 
     const combined = state.leftover + delta
     const lines = combined.split('\n')
@@ -1171,12 +1246,15 @@ export function readAntigravityTranscript(rawId: string): AntigravityTranscriptS
   touchCache(rawId, state)
 
   const live = probeSqliteLiveState(rawId, state)
+  const rawBridgeHint = bridgeLiveHints.get(rawId)
+  const bridgeHint = rawBridgeHint && Date.now() - rawBridgeHint.updatedAt < 45_000 ? rawBridgeHint : null
+  const effectiveRunning = live.running || bridgeHint?.running === true
   const outMessages: ChatMessage[] = state.messages.map((m) => ({
     ...m,
     tools: m.tools ? m.tools.map((t) => ({ ...t })) : undefined,
   }))
 
-  if (!live.running) {
+  if (!effectiveRunning) {
     // 非运行态：确保所有历史轨迹中不再残留蓝色运行中转圈
     for (const m of outMessages) {
       if (m.tools) {
@@ -1189,12 +1267,21 @@ export function readAntigravityTranscript(rawId: string): AntigravityTranscriptS
     // 实时运行态：若当前正在思考或工具执行中但末尾仍是用户消息，补出一条占位助手轨迹气泡
     const tail = outMessages[outMessages.length - 1]
     if (!tail || tail.role === 'user') {
+      const placeholderTools: ToolTrace[] = []
+      if (bridgeHint?.toolName) {
+        placeholderTools.push({
+          id: bridgeHint.toolId || `ag-bridge-${String(live.maxStepIdx)}`,
+          name: bridgeHint.toolName,
+          summary: bridgeHint.toolInput || bridgeHint.toolName,
+          status: bridgeHint.toolStatus || 'run',
+        })
+      }
       const placeholder: ChatMessage = {
         seq: outMessages.length + 1,
         role: 'assistant',
         text: '',
         thinking: state.liveFocus ? `${state.liveFocus}…` : '正在思考分析当前上下文…',
-        tools: [],
+        tools: placeholderTools,
         time: Date.now(),
       }
       outMessages.push(placeholder)
@@ -1202,6 +1289,21 @@ export function readAntigravityTranscript(rawId: string): AntigravityTranscriptS
       // 运行中不展示“已完成”角标
       if (tail.turn !== undefined) {
         delete tail.turn
+      }
+      if (bridgeHint?.toolName) {
+        if (!tail.tools) tail.tools = []
+        const tid = bridgeHint.toolId || `ag-bridge-${bridgeHint.toolName}`
+        const hit = tail.tools.find((t) => t.id === tid)
+        if (hit) {
+          if (bridgeHint.toolStatus) hit.status = bridgeHint.toolStatus
+        } else if (!tail.tools.some((t) => t.status === 'run')) {
+          tail.tools.push({
+            id: tid,
+            name: bridgeHint.toolName,
+            summary: bridgeHint.toolInput || bridgeHint.toolName,
+            status: bridgeHint.toolStatus || 'run',
+          })
+        }
       }
       const hasRunningTool = tail.tools?.some((t) => t.status === 'run') === true
       if (live.phase === 'tool' && !hasRunningTool) {
@@ -1222,13 +1324,14 @@ export function readAntigravityTranscript(rawId: string): AntigravityTranscriptS
     }
   }
 
-  const fullCtx = readFullTranscriptContext(rawId)
+  const alreadyFull = filePath === antigravityFullTranscriptPath(rawId)
+  const fullCtx = alreadyFull ? null : readFullTranscriptContext(rawId)
   const effectivePrompt = Math.max(state.lastPromptTokens, fullCtx?.promptTokens ?? 0)
   const effectiveModel = state.model || fullCtx?.model || ''
   const context = buildContextUsage(effectivePrompt, effectiveModel, fullCtx?.buckets ?? state.windowBuckets)
 
   const outTasks = (
-    !live.running
+    !effectiveRunning
     && state.lastStepType === 'PLANNER_RESPONSE'
     && state.lastStepStatus === 'DONE'
     && !state.lastStepHasTools
@@ -1247,8 +1350,8 @@ export function readAntigravityTranscript(rawId: string): AntigravityTranscriptS
       tokens: { ...state.stats.tokens },
     },
     model: effectiveModel,
-    running: live.running,
-    phase: live.phase,
+    running: effectiveRunning,
+    phase: effectiveRunning ? (live.phase === 'idle' && bridgeHint?.toolName ? 'tool' : live.phase) : 'idle',
     updatedAt: Math.max(state.fileMtimeMs, live.walMtimeMs, state.lastEventTime),
     preview: lastPreviewText(outMessages),
   }

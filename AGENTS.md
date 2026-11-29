@@ -23,15 +23,21 @@
 3. **物理弹簧与聊天底部耦合铁律（`Motion.ets` / `ChatPage.ets`）**：
    - 全站空间弹性动效统一收口至 `Motion.unifiedElastic = curves.springMotion(0.44, 0.82)`，支持「灵动 / 经典」双档零重启切换。
    - **键盘与气泡无限次物理耦合**：`ChatPage` 的 `List` 底部占位固定使用静息边距 `padForKb(0)`，严禁随键盘开合动态伸缩列表占位高度触发重排；聊天气泡通过 Rosen GPU `.translate({ y: -kbVisualLift })` + `onScrollFrameBegin` 与键盘保持无限次 1:1 物理耦合。
-   - **底部堆栈 `one by one` 依次跟随**：输入框、计划横幅、任务步骤卡、待发送抽屉与沉底按钮按运动方向错拍弹簧耦合（上推时上层先行避让，回落时下层先行归位），抽屉与步骤清单展开行使用 `Motion.oneByOneAnim` 依次入列。
+   - **流式尾部气泡独立驻留**：`ChatPage` 将已落定历史消息放于 `ForEach`，当前流式尾部气泡挂载为 `ForEach` 之外的独立常驻 `ListItem`，就地更新 `@Prop`，严禁流式增量触发尾部 `ListItem` 销毁重建导致底部跳变或上方气泡闪现。
+   - **底部堆栈 `one by one` 依次跟随与任务卡右滑清除**：输入框、计划横幅、任务步骤卡、待发送抽屉与沉底按钮按运动方向错拍弹簧耦合（上推时上层先行避让，回落时下层先行归位），抽屉与步骤清单展开行使用 `Motion.oneByOneAnim` 依次入列；已完成的 `TaskStepsCard` 默认保留在输入框上方，支持跟手右滑清除并按签名持久化记忆（`Drafts`）。
 4. **ArkTS 严格模式与高频避坑**：
    - 禁 `any` / `unknown`、禁对象展开 `{ ...x }` 与解构、禁裸 `throw e`；
    - `NumericTextTransition` 仅允许绑定在**纯正整数（`> 0`）**独立 `Text` 节点上，严禁混入 `0`、`%`、`/` 或汉字；
    - 多个 `bindSheet` 必须分别挂载在各自独立的 `0x0` 锚点 `Row` 上；
-   - 冷启动必须在 `EntryAbility` 的 `loadContent` 前同步应用主题与窗口背景色，且用户同意隐私政策前严禁调用 `pushService.getToken()`。
+   - 冷启动必须在 `EntryAbility` 的 `loadContent` 前异步等待全屏/状态栏与持久化安全区落定并保持 `Theme.applyTheme` 严格幂等（严禁首帧重复触发 `setColorMode` 造成合成器闪烁），且用户同意隐私政策前严禁调用 `pushService.getToken()`；
+   - 聊天待发图片与文件草稿必须经 `Drafts.ets` 按会话持久化，跨所有引擎退出重进不丢失。
 5. **Windows 网关与配套 Hook 铁律**：
    - 外部 CLI 统一经 `process-util.ts`（`resolveCliCommand` + `spawnCli` + `killProcessTree`）拉起与回收；
+   - 外部引擎消息/附件投递（`routes/backends.ts`）与 E2EE RPC 通道（`routes/e2ee.ts`）体积上限统一为 `36 MiB`（`MAX_UPLOAD_BYTES`），且全部外部引擎均通过网关统一待发队列提供运行中排队、重排、编辑、插队与自动续发；
+   - Antigravity 优先读取 `transcript_full.jsonl` 避免截断标记、聚合基础模型与推理强度并保护用户手动选型不被历史磁盘模型覆盖；
    - 安装到外部 CLI/IDE 的配套 Hook 必须无损合并用户已有配置，且离线/超时一律 **fail-open** 自动放行，绝不阻塞桌面端。
+6. **常驻开发文档必更铁律（每次完成任务必做）**：
+   - **每完成一项开发、修复或重构任务，必须在收尾交付前同步更新 [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md) 与 [HANDOFF.md](./HANDOFF.md)**（记录新增模块、行为约定变化与新发现的工程避坑点；若涉及全局工程红线或发版流程变更，须同步更新本文件 [AGENTS.md](./AGENTS.md) 与 [CLAUDE.md](./CLAUDE.md)），确保后续接手的任何 Agent 始终掌握最新、完整的一手上下文。
 
 ---
 
@@ -41,8 +47,10 @@
 2. **改客户端必过编译 + 模拟器抓屏 + 零崩溃校验**：
    - 在 `app-shell/` 使用 `hvigorw.bat assembleHap --mode module -p module=entry@default -p product=dev -p buildMode=debug --no-daemon` 编译；
    - 通过 `hdc -t 127.0.0.1:5555` 安装并启动 `com.agent.mobile`，截屏目视检查排版与动效落位，并检查 `hilog -x` 确认 `CRASH_HITS=0`。
-3. **发版边界（严守）**：
+3. **每完成任务必更新常驻文档**：
+   - 同步更新 `docs/DEVELOPMENT.md`（架构/约定/避坑录）、`HANDOFF.md`（版本记录与交付信息），必要时同步 `AGENTS.md` 与 `CLAUDE.md`，且确保同步到公开开发仓的文档同样严格零 Emoji、零本机路径与密钥。
+4. **发版边界（严守）**：
    - 日常迭代完成后，统一递增 App（`AppScope/app.json5`、`Changelog.ets` `channel: 'dev'`）与网关（`gateway/package.json`、`gateway/src/state.ts`）第三位小版本号，运行 `scripts/push-dev.ps1` 自动扫描脱敏并双推至 `hyfdracula/dsh-mobile-dev` 与 `hyfdracula/dsh-mobile-connect-dev`。
    - **未经用户明确指令，严禁推送正式主仓（`dsh-mobile` / `dsh-mobile-connect`）或发布 npm，严禁向桌面复制 `.hap` 文件，严禁在任何提交物中带入本机用户目录名或密钥。**
 
-完整架构细节、多引擎协议差异与 18 项前后端避坑详解请参阅 [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md)。
+完整架构细节、多引擎协议差异与 23 项前后端避坑详解请参阅 [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md)。

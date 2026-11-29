@@ -185,8 +185,8 @@ export function clampKeyboardByContainer(
   return rawKb;
 }
 
-/** 按 seq 增量合并或原地更新消息，保证流式推送与软刷新不重排旧项、不漏掉原地增长。 */
-export function mergeMessageList(base: Message[], incoming: Message[]): Message[] {
+/** 按 seq 增量合并或原地更新消息，保证流式推送与软刷新不重排旧项、不漏掉原地增长、且运行态不回退已有正文。 */
+export function mergeMessageList(base: Message[], incoming: Message[], isRunning: boolean = false): Message[] {
   if (incoming.length === 0) return base;
   if (base.length === 0) return incoming.slice();
   const out: Message[] = base.slice();
@@ -195,6 +195,11 @@ export function mergeMessageList(base: Message[], incoming: Message[]): Message[
     let replaced: boolean = false;
     for (let j = out.length - 1; j >= 0; j--) {
       if (out[j].seq === n.seq) {
+        const cur: Message = out[j];
+        if (isRunning && cur.role === n.role && cur.text.length > 0 && n.text.length === 0) {
+          replaced = true;
+          break;
+        }
         out[j] = n;
         replaced = true;
         break;

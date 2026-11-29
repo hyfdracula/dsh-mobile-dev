@@ -154,8 +154,7 @@ export struct ChatPage {
   private kbToken: number = 0;
   private kbHeld: boolean = false;
   private kbLatestVp: number = -1;
-  private retiredTaskSig: string = '';
-  private taskRetireTimer: number = -1;
+  private dismissedTaskSig: string = '';
 
   @State private msgs: Message[] = [];
   @State private total: number = 0;
@@ -278,8 +277,7 @@ export struct ChatPage {
     }
     this.initialMaxSeq = Number.MAX_SAFE_INTEGER;
     this.seenSeqs.clear();
-    this.retiredTaskSig = '';
-    this.clearTaskRetireTimer();
+    this.dismissedTaskSig = Drafts.getDismissedTaskSig(this.param.id);
     this.tasks = [];
     this.ctx = null;
     this.stats = null;
@@ -288,6 +286,8 @@ export struct ChatPage {
     Marks.clear(this.param.id);
     Unread.markRead(this.param.id);
     this.draft = Drafts.get(this.param.id);
+    this.pendImgs = Drafts.getImages(this.param.id);
+    this.pendFiles = Drafts.getFiles(this.param.id);
     AppStorage.setOrCreate('openSession', this.param.id);
     AppStorage.setOrCreate('pendingOpenSession', '');
     this.curModelId = this.param.model ?? '';
@@ -309,9 +309,9 @@ export struct ChatPage {
 
   aboutToDisappear(): void {
     Drafts.set(this.param.id, this.draft);
+    Drafts.setAttachments(this.param.id, this.pendImgs, this.pendFiles);
     Drafts.flush();
     this.unpinKeyboard();
-    this.clearTaskRetireTimer();
     AppStorage.setOrCreate('openSession', '');
     this.alive = false;
     this.gen++;
@@ -369,7 +369,6 @@ export struct ChatPage {
   private onRunningChange(): void {
     this.syncFlowVariant();
     if (this.running && this.alive) {
-      this.clearTaskRetireTimer();
       if (this.dotTimer === 0) {
         this.dotTimer = setInterval(() => {
           this.dotOn = (this.dotOn + 1) % 3;
@@ -377,9 +376,6 @@ export struct ChatPage {
       }
     } else {
       this.stopDotTimer();
-      if (this.alive && this.tasks.length > 0 && this.asks.length === 0) {
-        this.scheduleRetireCompletedTasks(this.tasksSignature(this.tasks), 1150);
-      }
     }
   }
 
@@ -454,13 +450,6 @@ export struct ChatPage {
     return hasDone || list.length > 0;
   }
 
-  private clearTaskRetireTimer(): void {
-    if (this.taskRetireTimer >= 0) {
-      clearTimeout(this.taskRetireTimer);
-      this.taskRetireTimer = -1;
-    }
-  }
-
   private setTasksAnimated(next: TaskStep[]): void {
     try {
       this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
@@ -484,61 +473,42 @@ export struct ChatPage {
     }
   }
 
-  private scheduleRetireCompletedTasks(sig: string, delayMs: number = 1250): void {
-    this.clearTaskRetireTimer();
-    this.taskRetireTimer = setTimeout(() => {
-      this.taskRetireTimer = -1;
-      if (!this.alive) return;
-      if (this.allTasksDone(this.tasks) || (!this.running && this.asks.length === 0)) {
-        this.retiredTaskSig = sig;
-        this.setTasksAnimated([]);
-      }
-    }, delayMs);
+  /** 用户右滑清除任务步骤卡片：记住当前签名并持久化，直到出现新任务或进度变更才重新展示。 */
+  private dismissTasksNow(): void {
+    if (this.tasks.length === 0) {
+      return;
+    }
+    const sig: string = this.tasksSignature(this.tasks);
+    this.dismissedTaskSig = sig;
+    Drafts.setDismissedTaskSig(this.param.id, sig);
+    this.setTasksAnimated([]);
   }
 
-  private applyTasks(next: TaskStep[] | undefined, isInitial: boolean = false): void {
+  private applyTasks(next: TaskStep[] | undefined, _isInitial: boolean = false): void {
     if (next === undefined) {
       return;
     }
     if (next.length === 0) {
-      this.clearTaskRetireTimer();
       if (this.tasks.length > 0) {
         this.setTasksAnimated([]);
       }
       return;
     }
     const sig: string = this.tasksSignature(next);
-    const doneNow: boolean = this.allTasksDone(next);
-    if (sig === this.retiredTaskSig && (doneNow || (!this.running && this.asks.length === 0))) {
+    if (sig === this.dismissedTaskSig) {
+      if (this.tasks.length > 0) {
+        this.tasks = [];
+      }
       return;
     }
-    // 空闲且无待回答提问时（如打开历史已结束/已取消会话），不把陈旧步骤重新弹到输入框上方
-    if (!this.running && this.asks.length === 0) {
-      if (isInitial || this.tasks.length === 0) {
-        this.retiredTaskSig = sig;
-        if (this.tasks.length > 0) {
-          this.tasks = [];
-        }
-        return;
-      }
-      if (this.tasksSignature(this.tasks) !== sig) {
-        this.setTasksAnimated(next);
-      }
-      this.scheduleRetireCompletedTasks(sig, 1150);
-      return;
-    }
-    if (!doneNow) {
-      this.retiredTaskSig = '';
-      this.clearTaskRetireTimer();
-      if (this.tasksSignature(this.tasks) !== sig) {
-        this.setTasksAnimated(next);
-      }
-      return;
+    // 任务内容或状态有更新时，清除旧的手动右滑记录，正常展示最新任务（已完成任务默认保留，由用户右滑手动清除）
+    if (this.dismissedTaskSig !== '') {
+      this.dismissedTaskSig = '';
+      Drafts.setDismissedTaskSig(this.param.id, '');
     }
     if (this.tasksSignature(this.tasks) !== sig) {
       this.setTasksAnimated(next);
     }
-    this.scheduleRetireCompletedTasks(sig, 1700);
   }
 
   private stopDotTimer(): void {
@@ -814,7 +784,7 @@ export struct ChatPage {
     }
     this.applyTasks(u.tasks, false);
     if (u.messages !== undefined && u.messages.length > 0) {
-      const merged: Message[] = mergeMessageList(this.msgs, u.messages);
+      const merged: Message[] = mergeMessageList(this.msgs, u.messages, this.running);
       this.msgs = merged;
       this.total = u.total > 0 ? u.total : Math.max(this.total, merged.length);
       this.hasMore = this.msgs.length < this.total;
@@ -899,7 +869,7 @@ export struct ChatPage {
       if (r.plan !== undefined) this.setPlanAnimated(r.plan.active === true);
       if (this.err !== '') this.err = '';
       if (r.total !== this.total || r.messages.length > 0) {
-        const merged: Message[] = mergeMessageList(this.msgs, r.messages);
+        const merged: Message[] = mergeMessageList(this.msgs, r.messages, this.running);
         const nextTailKey: string = merged.length > 0 ? buildMsgForEachKey(merged[merged.length - 1]) : '';
         const changed: boolean = r.total !== this.total || merged.length !== this.msgs.length || nextTailKey !== prevTailKey;
         if (changed) {
@@ -1024,7 +994,7 @@ export struct ChatPage {
       }
       await this.api.signAttachments(collectImageIds(r.messages));
       if (!this.alive || g !== this.gen) return;
-      const out: Message[] = mergeMessageList(this.msgs, r.messages);
+      const out: Message[] = mergeMessageList(this.msgs, r.messages, r.running === true);
       this.msgs = out;
       this.total = r.total;
       this.stats = r.stats ?? null;
@@ -1195,8 +1165,9 @@ export struct ChatPage {
     }
     if (!this.groupsLoaded || this.groups.length === 0) {
       this.groupsLoaded = false;
-      void this.loadModels();
     }
+    // 每次打开模型面板都静默同步一次服务端当前模型与推理强度，防止桌面切换或重入后高亮过期
+    void this.loadModels();
   }
 
   private async pickModel(groupId: string, modelId: string, effort: string, effortOnly: boolean): Promise<void> {
@@ -1574,6 +1545,7 @@ export struct ChatPage {
     const outcome: ReorderOutcome | null = reorderPendList(this.pendFiles, this.queueItems, from, to);
     if (outcome === null) return;
     this.pendFiles = outcome.files;
+    Drafts.setFiles(this.param.id, outcome.files);
     Haptics.tap();
     if (!outcome.queueChanged) return;
     this.api.queueReorder(this.param.id, outcome.queueIds)
@@ -1638,6 +1610,7 @@ export struct ChatPage {
   private dropImg(i: number): void {
     if (i < 0 || i >= this.pendImgs.length) return;
     const next: ImagePart[] = this.pendImgs.filter((_: ImagePart, k: number) => k !== i);
+    Drafts.setImages(this.param.id, next);
     try {
       this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
         this.pendImgs = next;
@@ -1650,6 +1623,7 @@ export struct ChatPage {
   private dropFile(i: number): void {
     if (i < 0 || i >= this.pendFiles.length) return;
     const next: FilePart[] = this.pendFiles.filter((_: FilePart, k: number) => k !== i);
+    Drafts.setFiles(this.param.id, next);
     try {
       this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
         this.pendFiles = next;
@@ -1760,10 +1734,6 @@ export struct ChatPage {
     this.attachOn = false;
     this.slashOpened = false;
     const runningNow: boolean = this.running;
-    if (runningNow && this.sessionBackend() !== 'dsh') {
-      Toast.info('当前引擎正在回复，请等待完成或先点击停止');
-      return;
-    }
     const mode: string = steerNow ? 'steer' : 'queue';
     const idem: string = this.pendingKey !== '' ? this.pendingKey : Api.newIdemKey();
     this.pendingKey = idem;
@@ -1773,15 +1743,11 @@ export struct ChatPage {
       this.rescue = Outbox.mine(this.param.id);
       this.draft = '';
       Drafts.set(this.param.id, '');
+      Drafts.clearAttachments(this.param.id);
       this.pendImgs = [];
       this.pendFiles = [];
       this.pendH = 0;
       return;
-    }
-    if (this.allTasksDone(this.tasks)) {
-      this.retiredTaskSig = this.tasksSignature(this.tasks);
-      this.clearTaskRetireTimer();
-      this.setTasksAnimated([]);
     }
     Haptics.soft();
     this.sending = true;
@@ -1791,6 +1757,10 @@ export struct ChatPage {
     Drafts.set(this.param.id, '');
     try {
       await dispatchOnlineSend(this.api, this.param.id, text, imgs, files, mode, idem, runningNow);
+      if (runningNow && !steerNow && imgs.length === 0 && files.length === 0) {
+        Toast.ok('已加入待发送队列');
+      }
+      Drafts.clearAttachments(this.param.id);
       try {
         this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
           this.pendImgs = [];
@@ -1856,6 +1826,7 @@ export struct ChatPage {
       const parts: ImagePart[] = await pickImages(room);
       if (parts.length > 0) {
         const next: ImagePart[] = this.pendImgs.concat(parts);
+        Drafts.setImages(this.param.id, next);
         try {
           this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
             this.pendImgs = next;
@@ -1880,6 +1851,7 @@ export struct ChatPage {
       if (parts === null) return;
       if (parts.length === 0) { this.err = '选中的文件为空或超过 8 MB'; return; }
       const next: FilePart[] = this.pendFiles.concat(parts);
+      Drafts.setFiles(this.param.id, next);
       try {
         this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
           this.pendFiles = next;
@@ -1903,6 +1875,7 @@ export struct ChatPage {
       if (parts === null) return;
       if (parts.length === 0) { this.err = '拍到的照片读不出来'; return; }
       const next: ImagePart[] = this.pendImgs.concat(parts);
+      Drafts.setImages(this.param.id, next);
       try {
         this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
           this.pendImgs = next;
@@ -2074,6 +2047,10 @@ export struct ChatPage {
     if (this.mdCache.size > 160) this.mdCache.clear();
     this.mdCache.set(key, blocks);
     return blocks;
+  }
+
+  private historyMsgs(): Message[] {
+    return this.msgs.length > 1 ? this.msgs.slice(0, this.msgs.length - 1) : [];
   }
 
   private shouldAnimateBubble(m: Message): boolean {
@@ -2477,7 +2454,7 @@ export struct ChatPage {
             }
           }
 
-          ForEach(this.msgs, (m: Message, i: number) => {
+          ForEach(this.historyMsgs(), (m: Message, i: number) => {
             ListItem() {
               Column() {
                 Column() {
@@ -2493,7 +2470,7 @@ export struct ChatPage {
                   ChatBubbleItem({
                     msg: m,
                     blocks: m.text !== '' ? this.blocksOf(m) : [],
-                    isStreaming: this.isTailStreaming(m),
+                    isStreaming: false,
                     canFork: this.sessionCaps().fork,
                     api: this.api,
                     onPreviewImage: (url: string, geoId: string): void => { this.openBigImg(url, geoId); },
@@ -2515,6 +2492,45 @@ export struct ChatPage {
               ? Motion.bubbleTransition(this.motionMode)
               : TransitionEffect.IDENTITY)
           }, (m: Message) => buildMsgForEachKey(m))
+
+          // 活跃尾部气泡独立驻留 ListItem：流式更新原地刷新属性，彻底消除 ForEach 销毁重建导致的底部跳变与上方气泡闪现
+          if (this.msgs.length > 0) {
+            ListItem() {
+              Column() {
+                Column() {
+                  if (this.showDayHeader(this.msgs.length - 1, this.msgs[this.msgs.length - 1])) {
+                    Text(dayLabel(this.msgs[this.msgs.length - 1].time))
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.dim2)
+                      .backgroundColor(Tokens.chip)
+                      .borderRadius(Tokens.rPill)
+                      .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                      .margin({ top: 10, bottom: 8 })
+                  }
+                  ChatBubbleItem({
+                    msg: this.msgs[this.msgs.length - 1],
+                    blocks: this.msgs[this.msgs.length - 1].text !== ''
+                      ? this.blocksOf(this.msgs[this.msgs.length - 1])
+                      : [],
+                    isStreaming: this.isTailStreaming(this.msgs[this.msgs.length - 1]),
+                    canFork: this.sessionCaps().fork,
+                    api: this.api,
+                    onPreviewImage: (url: string, geoId: string): void => { this.openBigImg(url, geoId); },
+                    onFork: (target: Message): void => { void this.forkAt(target); },
+                    onLongPress: (target: Message): void => {
+                      this.menuMsg = target;
+                      this.msgMenuOn = true;
+                    }
+                  })
+                }
+                .alignItems(HorizontalAlign.Start)
+                .width('100%')
+                .constraintSize({ maxWidth: this.wideScreen ? 760 : 9999 })
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Center)
+            }
+          }
 
           if (this.running) {
             ListItem() {
@@ -2722,7 +2738,8 @@ export struct ChatPage {
                 if (this.tasks.length > 0 && !this.attachOn) {
                   TaskStepsCard({
                     tasks: this.tasks,
-                    running: this.running
+                    running: this.running,
+                    onDismiss: (): void => { this.dismissTasksNow(); }
                   })
                 }
               }

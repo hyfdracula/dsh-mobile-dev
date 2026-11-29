@@ -5,6 +5,7 @@
  * - 所有带 `codex:` / `claude:` / `opencode:` / `antigravity:` 前缀的 `/api/sessions/:id/*` 请求：
  *   统一转交对应驱动，复用相同 JSON 与 SSE `event: update` 契约，自动继承 E2EE 端到端加密。
  */
+import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { parseCliArgsInput } from '../backends/custom-acp-backend.ts'
 import type { BackendRegistry } from '../backends/registry.ts'
@@ -16,6 +17,7 @@ import type {
 } from '../backends/types.ts'
 import type { CompanionPluginManager } from '../bridge/plugin-manager.ts'
 import { readJson, send } from '../http-util.ts'
+import { MAX_UPLOAD_BYTES, saveMobileFiles, withSessionLock } from '../outbox.ts'
 import type { ContextUsage, SessionStats } from '../projections.ts'
 import { contextUsageFingerprint } from '../context-usage.ts'
 import { record } from '../state.ts'
@@ -79,8 +81,168 @@ function buildAskPayload(driver: AgentBackend, rawId: string): { active: Array<R
   }
 }
 
+interface ExternalQueuedItem {
+  id: string
+  text: string
+  at: number
+  images: BackendImageInput[]
+  model?: string
+  cwd?: string
+  idemKey?: string
+}
+
 export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundle {
   const activeStreamClosers = new Set<() => void>()
+  const externalQueues = new Map<string, ExternalQueuedItem[]>()
+  const queueSubscribers = new Map<string, Set<() => void>>()
+  const drainingSessions = new Set<string>()
+  const recentIdemKeys = new Map<string, number>()
+  let queueDrainTimer: ReturnType<typeof setInterval> | null = null
+
+  const publicQueueView = (sessionId: string): Array<Record<string, unknown>> => {
+    const list = externalQueues.get(sessionId) ?? []
+    return list.map((it, idx) => ({
+      id: it.id,
+      text: it.text,
+      at: it.at,
+      index: idx,
+      images: it.images.length > 0
+        ? it.images.map((im, i) => ({
+            mediaType: im.mime || 'image/jpeg',
+            name: im.name || `image-${String(i + 1)}`,
+          }))
+        : undefined,
+    }))
+  }
+
+  const queueFingerprint = (sessionId: string): string => {
+    const list = externalQueues.get(sessionId) ?? []
+    if (list.length === 0) return ''
+    return list.map((it) => `${it.id}:${it.text}:${String(it.images.length)}`).join(',')
+  }
+
+  const notifyQueueChanged = (sessionId: string): void => {
+    const subs = queueSubscribers.get(sessionId)
+    if (!subs) return
+    for (const fn of subs) {
+      try {
+        fn()
+      } catch {
+        // isolate subscriber errors
+      }
+    }
+  }
+
+  const pruneQueueTimerIfIdle = (): void => {
+    if (externalQueues.size === 0 && queueDrainTimer !== null) {
+      clearInterval(queueDrainTimer)
+      queueDrainTimer = null
+    }
+  }
+
+  const drainQueueFor = async (sessionId: string): Promise<void> => {
+    if (drainingSessions.has(sessionId)) return
+    const list = externalQueues.get(sessionId)
+    if (!list || list.length === 0) {
+      externalQueues.delete(sessionId)
+      pruneQueueTimerIfIdle()
+      return
+    }
+    const resolved = deps.registry.resolveBySessionId(sessionId)
+    if (resolved.backend === 'dsh' || !resolved.driver || !deps.registry.isEnabled(resolved.backend)) {
+      return
+    }
+    if (resolved.driver.isRunning(resolved.rawId)) return
+
+    drainingSessions.add(sessionId)
+    try {
+      await withSessionLock(sessionId, async () => {
+        const cur = externalQueues.get(sessionId)
+        if (!cur || cur.length === 0) return
+        if (resolved.driver!.isRunning(resolved.rawId)) return
+        const next = cur.shift()!
+        if (cur.length === 0) {
+          externalQueues.delete(sessionId)
+        }
+        notifyQueueChanged(sessionId)
+        try {
+          await resolved.driver!.sendMessage(resolved.rawId, next.text, {
+            images: next.images,
+            model: next.model,
+            cwd: next.cwd,
+          })
+          await record(deps.logFile, `200 QUEUE drain external session=${sessionId} id=${next.id}`)
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          await record(deps.logFile, `500 QUEUE drain failed session=${sessionId} id=${next.id} :: ${msg}`)
+          // 若恰好与桌面端新回合冲突，则放回队首等待下一轮空闲
+          if (/正在运行|running/i.test(msg)) {
+            const back = externalQueues.get(sessionId) ?? []
+            back.unshift(next)
+            externalQueues.set(sessionId, back)
+            notifyQueueChanged(sessionId)
+          }
+        }
+      })
+    } finally {
+      drainingSessions.delete(sessionId)
+      pruneQueueTimerIfIdle()
+    }
+  }
+
+  const ensureQueueDrainTimer = (): void => {
+    if (queueDrainTimer !== null) return
+    queueDrainTimer = setInterval(() => {
+      if (externalQueues.size === 0) {
+        pruneQueueTimerIfIdle()
+        return
+      }
+      for (const sid of Array.from(externalQueues.keys())) {
+        void drainQueueFor(sid)
+      }
+    }, 900)
+    queueDrainTimer.unref?.()
+  }
+
+  const enqueueExternal = (
+    sessionId: string,
+    item: Omit<ExternalQueuedItem, 'id' | 'at'>,
+  ): ExternalQueuedItem => {
+    const list = externalQueues.get(sessionId) ?? []
+    if (item.idemKey) {
+      const existing = list.find((x) => x.idemKey === item.idemKey)
+      if (existing) return existing
+    }
+    const created: ExternalQueuedItem = {
+      id: `extq-${randomUUID().slice(0, 8)}`,
+      at: Date.now(),
+      text: item.text,
+      images: item.images,
+      model: item.model,
+      cwd: item.cwd,
+      idemKey: item.idemKey,
+    }
+    list.push(created)
+    externalQueues.set(sessionId, list)
+    ensureQueueDrainTimer()
+    notifyQueueChanged(sessionId)
+    return created
+  }
+
+  const subscribeQueue = (sessionId: string, fn: () => void): (() => void) => {
+    let set = queueSubscribers.get(sessionId)
+    if (!set) {
+      set = new Set()
+      queueSubscribers.set(sessionId, set)
+    }
+    set.add(fn)
+    return () => {
+      const s = queueSubscribers.get(sessionId)
+      if (!s) return
+      s.delete(fn)
+      if (s.size === 0) queueSubscribers.delete(sessionId)
+    }
+  }
 
   const streamExternalSession = async (
     res: ServerResponse,
@@ -137,6 +299,7 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
         ask?.askId ?? '',
         lastErr?.text ?? '',
         taskStepsFingerprint(tasks),
+        queueFingerprint(sessionId),
         contextUsageFingerprint(context),
         stats ? `${String(stats.turns)}:${String(stats.steps)}:${String(stats.tokens.outputTokens)}` : '',
       ].join('|')
@@ -145,7 +308,26 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
     const loadBase = async (): Promise<void> => {
       try {
         const resMsg = await driver.getMessages(rawId, { limit })
-        baseMessages = resMsg.messages.map((m, idx) => ({ ...m, seq: m.seq || idx + 1 }))
+        const nextMsgs = resMsg.messages.map((m, idx) => ({ ...m, seq: m.seq || idx + 1 }))
+        // 运行态防御：避免瞬时快照抖动导致末尾消息数量倒退或已输出文本短暂变空，触发 App 气泡跳变
+        const prevTail = baseMessages.length > 0 ? baseMessages[baseMessages.length - 1] : undefined
+        const nextTail = nextMsgs.length > 0 ? nextMsgs[nextMsgs.length - 1] : undefined
+        const transientShrink =
+          (resMsg.running || running)
+          && prevTail !== undefined
+          && nextTail !== undefined
+          && (
+            nextTail.seq < prevTail.seq
+            || (
+              nextTail.seq === prevTail.seq
+              && nextTail.role === prevTail.role
+              && prevTail.text.length > 0
+              && nextTail.text.length === 0
+            )
+          )
+        if (!transientShrink) {
+          baseMessages = nextMsgs
+        }
         running = resMsg.running
         if (Array.isArray(resMsg.tasks)) {
           tasks = resMsg.tasks
@@ -155,6 +337,9 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
         }
         if (resMsg.stats !== undefined) {
           stats = resMsg.stats ?? null
+        }
+        if (!running && (externalQueues.get(sessionId)?.length ?? 0) > 0) {
+          void drainQueueFor(sessionId)
         }
       } catch {
         // keep current base
@@ -210,7 +395,7 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
         context,
         stats,
         plan: { active: false, pending: false },
-        queue: [],
+        queue: publicQueueView(sessionId),
         questions: buildAskPayload(driver, rawId),
         tasks,
       }
@@ -314,11 +499,17 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
             baseMessages = [...baseMessages, { ...finalLive, seq: baseMessages.length + 1 }]
           }
           pushSnapshot()
+          if ((externalQueues.get(sessionId)?.length ?? 0) > 0) {
+            void drainQueueFor(sessionId)
+          }
         })
       }
     }
 
     const unsubscribe = driver.subscribe(rawId, onEvent)
+    const unsubscribeQueue = subscribeQueue(sessionId, () => {
+      if (!closed) pushSnapshot(false)
+    })
     // 仅对支持桌面端磁盘并发写入的引擎开启定期轻量同步（Antigravity 650ms / Claude 2500ms），避免向 Codex/OpenCode 发起无谓 RPC 轮询
     const pollIntervalMs = driver.id === 'antigravity' ? 650 : driver.id === 'claude' ? 2500 : 0
     const pollTimer = pollIntervalMs > 0
@@ -346,6 +537,7 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
       if (pollTimer) clearInterval(pollTimer)
       clearInterval(pingTimer)
       unsubscribe()
+      unsubscribeQueue()
       activeStreamClosers.delete(cleanup)
       try {
         if (!res.writableEnded) res.end()
@@ -506,14 +698,18 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
       if (sidParam !== '') {
         const resolvedM = deps.registry.resolveBySessionId(sidParam)
         if (resolvedM.backend !== 'dsh' && resolvedM.driver) {
-          const msgInfo = await resolvedM.driver.getMessages(resolvedM.rawId, { limit: 1 }).catch(() => null)
+          // 先加载模型目录，保证分组映射表就绪后再解析当前选中模型与推理强度
           const list = await resolvedM.driver.listModels()
+          const msgInfo = await resolvedM.driver.getMessages(resolvedM.rawId, { limit: 1 }).catch(() => null)
           const curModel = msgInfo?.model ?? ''
+          const curEffort = msgInfo?.reasoningEffort ?? ''
           send(res, 200, {
             ok: true,
             sessionId: sidParam,
             catalog: {
-              current: curModel ? { provider: resolvedM.backend, model: curModel, reasoningEffort: '' } : null,
+              current: curModel
+                ? { provider: resolvedM.backend, model: curModel, reasoningEffort: curEffort }
+                : null,
               routable: true,
               groups: list.length > 0
                 ? [
@@ -524,8 +720,8 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
                         id: m.id,
                         name: m.name,
                         description: m.description ?? '',
-                        efforts: [],
-                        defaultEffort: '',
+                        efforts: m.efforts ?? [],
+                        defaultEffort: m.defaultEffort ?? '',
                       })),
                     },
                   ]
@@ -601,12 +797,14 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
         hasMore,
         messages: msgs,
         running: data.running,
-        model: data.model ? { provider: resolved.backend, model: data.model } : null,
+        model: data.model
+          ? { provider: resolved.backend, model: data.model, reasoningEffort: data.reasoningEffort ?? '' }
+          : null,
         cwd: data.cwd ?? '',
         context: data.context ?? null,
         stats: data.stats ?? null,
         plan: { active: false, pending: false },
-        queue: [],
+        queue: publicQueueView(sessionId),
         questions: buildAskPayload(driver, rawId),
         tasks: data.tasks ?? [],
         lastTurn: null,
@@ -616,19 +814,176 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
     }
 
     if ((sub === 'messages' || sub === 'send' || sub === 'outbox') && method === 'POST') {
-      if (driver.isRunning(rawId)) {
-        send(res, 409, { error: `${driver.label} 正在回复中，请等待本轮完成或先点击停止` })
+      const body = await readJson(req, MAX_UPLOAD_BYTES)
+      const rawText = typeof body.text === 'string' ? body.text : typeof body.content === 'string' ? body.content : ''
+      const images = parseImagesFromBody(body)
+      const rawFiles = Array.isArray(body.files) ? body.files : []
+      const savedFiles = rawFiles.length > 0 ? await saveMobileFiles(rawFiles, false) : { saved: [], bytes: 0, text: '' }
+      const text = savedFiles.text !== ''
+        ? (rawText.trim() !== '' ? `${rawText.trim()}\n\n${savedFiles.text}` : savedFiles.text)
+        : rawText
+      if (text.trim() === '' && images.length === 0) {
+        send(res, 400, { error: '消息内容不能为空' })
         return true
       }
-      const body = await readJson(req)
-      const text = typeof body.text === 'string' ? body.text : typeof body.content === 'string' ? body.content : ''
-      const images = parseImagesFromBody(body)
       const model = typeof body.model === 'string' ? body.model.trim() : undefined
       const cwd = typeof body.cwd === 'string' ? body.cwd.trim() : undefined
-      const result = await driver.sendMessage(rawId, text, { images, model, cwd })
-      await record(deps.logFile, `200 POST send external session=${sessionId}`)
-      send(res, 200, { ...result, parts: (text.trim() !== '' ? 1 : 0) + images.length })
+      const mode = body.mode === 'steer' ? 'steer' : 'queue'
+      const idemKey = String(req.headers['idempotency-key'] ?? '').trim()
+      const partsCount = (text.trim() !== '' ? 1 : 0) + images.length + savedFiles.saved.length
+
+      if (idemKey !== '') {
+        const now = Date.now()
+        for (const [k, ts] of recentIdemKeys.entries()) {
+          if (now - ts > 60_000) recentIdemKeys.delete(k)
+        }
+        if (recentIdemKeys.has(`${sessionId}|${idemKey}`)) {
+          send(res, 200, { ok: true, deduplicated: true, queue: publicQueueView(sessionId), parts: partsCount })
+          return true
+        }
+      }
+
+      const outcome = await withSessionLock(sessionId, async () => {
+        const runningNow = driver.isRunning(rawId)
+        if (runningNow && mode !== 'steer') {
+          const item = enqueueExternal(sessionId, { text, images, model, cwd, idemKey: idemKey || undefined })
+          if (idemKey !== '') recentIdemKeys.set(`${sessionId}|${idemKey}`, Date.now())
+          return {
+            ok: true,
+            queued: true,
+            mode: 'queue',
+            item: item.id,
+            queue: publicQueueView(sessionId),
+            parts: partsCount,
+          }
+        }
+        if (runningNow && mode === 'steer') {
+          await driver.abort(rawId).catch(() => false)
+          await new Promise((r) => setTimeout(r, 220))
+        }
+        const result = await driver.sendMessage(rawId, text, { images, model, cwd })
+        if (idemKey !== '') recentIdemKeys.set(`${sessionId}|${idemKey}`, Date.now())
+        return { ...result, mode, queue: publicQueueView(sessionId), parts: partsCount }
+      })
+
+      await record(
+        deps.logFile,
+        `200 POST ${sub} external session=${sessionId} queued=${String('queued' in outcome && outcome.queued === true)} imgs=${String(images.length)}`,
+      )
+      send(res, 200, outcome)
       return true
+    }
+
+    // 外部引擎待发送队列完整管理（与 DSH SessionApi 契约 100% 一致）
+    if (sub === 'queue' && method === 'GET') {
+      send(res, 200, { ok: true, sessionId, queue: publicQueueView(sessionId) })
+      return true
+    }
+
+    if (sub === 'queue' && method === 'POST') {
+      const body = await readJson(req, MAX_UPLOAD_BYTES)
+      const text = typeof body.text === 'string' ? body.text.trim() : ''
+      const images = parseImagesFromBody(body)
+      if (text === '' && images.length === 0) {
+        send(res, 400, { error: 'text is empty' })
+        return true
+      }
+      const item = enqueueExternal(sessionId, { text, images })
+      if (!driver.isRunning(rawId)) {
+        void drainQueueFor(sessionId)
+      }
+      send(res, 200, { ok: true, sessionId, item: item.id, queue: publicQueueView(sessionId) })
+      return true
+    }
+
+    if (sub === 'queue/reorder' && method === 'POST') {
+      const body = await readJson(req)
+      const wanted = Array.isArray(body.ids) ? body.ids.map((x: unknown) => String(x)) : []
+      await withSessionLock(sessionId, async () => {
+        const list = externalQueues.get(sessionId) ?? []
+        const byId = new Map<string, ExternalQueuedItem>()
+        for (const it of list) byId.set(it.id, it)
+        const reordered: ExternalQueuedItem[] = []
+        const seen = new Set<string>()
+        for (const id of wanted) {
+          const hit = byId.get(id)
+          if (hit && !seen.has(id)) {
+            reordered.push(hit)
+            seen.add(id)
+          }
+        }
+        for (const it of list) {
+          if (!seen.has(it.id)) reordered.push(it)
+        }
+        if (reordered.length > 0) externalQueues.set(sessionId, reordered)
+        else externalQueues.delete(sessionId)
+        notifyQueueChanged(sessionId)
+      })
+      send(res, 200, { ok: true, sessionId, queue: publicQueueView(sessionId) })
+      return true
+    }
+
+    const extQueueItemMatch = /^queue\/([^/]+)(?:\/(drop|fire|edit))?$/.exec(sub)
+    if (extQueueItemMatch) {
+      const itemId = decodeURIComponent(extQueueItemMatch[1] as string)
+      const suffix = extQueueItemMatch[2] ?? ''
+      const action =
+        suffix === 'drop' || (suffix === '' && method === 'DELETE')
+          ? 'drop'
+          : suffix === 'edit' || (suffix === '' && method === 'PATCH')
+            ? 'edit'
+            : suffix === 'fire' && method === 'POST'
+              ? 'fire'
+              : ''
+      if (action !== '') {
+        let editText = ''
+        if (action === 'edit') {
+          const body = await readJson(req)
+          editText = typeof body.text === 'string' ? body.text.trim() : ''
+          if (editText === '') {
+            send(res, 400, { error: 'text is empty' })
+            return true
+          }
+        }
+        const resObj = await withSessionLock(sessionId, async () => {
+          const list = externalQueues.get(sessionId) ?? []
+          const idx = list.findIndex((it) => it.id === itemId)
+          if (idx < 0) return { found: false }
+          if (action === 'drop') {
+            list.splice(idx, 1)
+            if (list.length === 0) externalQueues.delete(sessionId)
+            notifyQueueChanged(sessionId)
+            pruneQueueTimerIfIdle()
+            return { found: true, dropped: true }
+          }
+          if (action === 'edit') {
+            list[idx]!.text = editText
+            notifyQueueChanged(sessionId)
+            return { found: true, edited: true }
+          }
+          const picked = list.splice(idx, 1)[0]!
+          if (list.length === 0) externalQueues.delete(sessionId)
+          notifyQueueChanged(sessionId)
+          pruneQueueTimerIfIdle()
+          if (driver.isRunning(rawId)) {
+            await driver.abort(rawId).catch(() => false)
+            await new Promise((r) => setTimeout(r, 220))
+          }
+          await driver.sendMessage(rawId, picked.text, {
+            images: picked.images,
+            model: picked.model,
+            cwd: picked.cwd,
+          })
+          return { found: true, fired: true }
+        })
+        if (!resObj.found) {
+          send(res, 409, { error: 'queue item is no longer pending', queue: publicQueueView(sessionId) })
+          return true
+        }
+        await record(deps.logFile, `200 QUEUE ${action} external session=${sessionId} id=${itemId}`)
+        send(res, 200, { ok: true, sessionId, item: itemId, ...resObj, queue: publicQueueView(sessionId) })
+        return true
+      }
     }
 
     if (sub === 'stream/sign' && method === 'POST') {
@@ -686,12 +1041,15 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
     }
 
     if (sub === 'models' && method === 'GET') {
-      const msgInfo = await driver.getMessages(rawId, { limit: 1 }).catch(() => null)
       const list = await driver.listModels()
+      const msgInfo = await driver.getMessages(rawId, { limit: 1 }).catch(() => null)
       const curModel = msgInfo?.model ?? ''
+      const curEffort = msgInfo?.reasoningEffort ?? ''
       send(res, 200, {
         ok: true,
-        current: curModel ? { provider: resolved.backend, model: curModel } : null,
+        current: curModel
+          ? { provider: resolved.backend, model: curModel, reasoningEffort: curEffort }
+          : null,
         catalog: list.length > 0
           ? [
               {
@@ -702,6 +1060,8 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
                   name: m.name,
                   provider: m.provider,
                   description: m.description ?? '',
+                  efforts: m.efforts ?? [],
+                  defaultEffort: m.defaultEffort ?? '',
                 })),
               },
             ]
@@ -713,16 +1073,20 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
     if (sub === 'model' && method === 'POST') {
       const body = await readJson(req)
       const model = typeof body.model === 'string' ? body.model.trim() : ''
+      const reasoningEffort = typeof body.reasoningEffort === 'string' ? body.reasoningEffort.trim() : ''
       if (!driver.setModel || !model) {
         send(res, 400, { error: `${driver.label} 暂不支持运行时切换模型` })
         return true
       }
-      const switched = await driver.setModel(rawId, model)
+      // 确保模型目录已加载，避免首次切换时 base+effort 映射缺失
+      await driver.listModels().catch(() => [])
+      const switched = await driver.setModel(rawId, model, reasoningEffort || undefined)
       if (!switched) {
         send(res, 400, { error: `${driver.label} 暂不支持运行时切换模型` })
         return true
       }
-      send(res, 200, { ok: true, model: { provider: resolved.backend, model } })
+      await record(deps.logFile, `200 POST model external session=${sessionId} model=${model} effort=${reasoningEffort || '-'}`)
+      send(res, 200, { ok: true, model: { provider: resolved.backend, model, reasoningEffort } })
       return true
     }
 
@@ -901,6 +1265,12 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
   return {
     tryHandle,
     disposeStreams: () => {
+      if (queueDrainTimer !== null) {
+        clearInterval(queueDrainTimer)
+        queueDrainTimer = null
+      }
+      externalQueues.clear()
+      queueSubscribers.clear()
       for (const close of Array.from(activeStreamClosers)) close()
     },
   }

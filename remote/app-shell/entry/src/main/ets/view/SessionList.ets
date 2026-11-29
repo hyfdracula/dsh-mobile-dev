@@ -104,7 +104,7 @@ export struct SessionList {
   @State private wsSheetTab: string = 'pick';
   @State @Watch('syncSheet') private headerSheetOn: boolean = false;
 
-  @State private listEntered: boolean = false;
+  @State private listEntered: boolean = true;
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private scroller: Scroller = new Scroller();
   private loadStart: number = 0;
@@ -119,6 +119,7 @@ export struct SessionList {
   private backendsFlushTimer: number = -1;
   private rowsFlushTimer: number = -1;
   private coldRevealInFlight: boolean = false;
+  private static coldMountDone: boolean = false;
 
   aboutToAppear(): void {
     const prefs: ListViewPrefs = readListViewPrefs();
@@ -129,20 +130,37 @@ export struct SessionList {
     const memBackends: BackendInfo[] = Api.cachedBackends();
     this.backends = memBackends.length > 0 ? memBackends : readCachedBackends([]);
 
+    const isColdFirstMount: boolean = !SessionList.coldMountDone;
+    SessionList.coldMountDone = true;
+
     const age: number = Date.now() - this.api.cachedSessionsUpdatedAt();
     if (this.api.cachedSessionsUpdatedAt() > 0 && age < 8000) {
       this.applyFetchedRows(this.api.cachedSessions());
       this.loading = false;
-      this.triggerInitialReveal();
+      if (isColdFirstMount) {
+        this.listEntered = true;
+        this.revealDone = true;
+      } else {
+        this.listEntered = false;
+        this.triggerInitialReveal();
+      }
     } else {
       const diskRows: SessionRow[] = readCachedSessionRows(Machines.activeId());
       if (diskRows.length > 0) {
         this.loadStart = Date.now();
         this.applyFetchedRows(diskRows);
         this.loading = false;
-        this.triggerInitialReveal();
+        if (isColdFirstMount) {
+          // 冷启动已有本地快照时首帧直接呈现完整卡片，杜绝启动屏退场后 28ms 空白底板微闪
+          this.listEntered = true;
+          this.revealDone = true;
+        } else {
+          this.listEntered = false;
+          this.triggerInitialReveal();
+        }
         void this.load(true);
       } else {
+        this.listEntered = false;
         void this.load(true);
       }
     }

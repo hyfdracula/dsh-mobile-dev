@@ -51,7 +51,7 @@ export struct SessionHeaderBar {
   @StorageLink('wideScreen') wideScreen: boolean = false;
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
 
-  @State private hdrEntered: boolean = false;
+  @State private hdrEntered: boolean = true;
   @State private searchGrow: number = 1;
   @State private searchGlyphTrigger: number = -1;
   @State private wsMenuOn: boolean = false;
@@ -59,10 +59,14 @@ export struct SessionHeaderBar {
   @State private devOn: boolean = false;
   private hdrTimer: number = -1;
   private lastTab: number = 0;
+  private static coldMountDone: boolean = false;
 
   aboutToAppear(): void {
     this.lastTab = this.shellTab;
-    if (!Motion.isFlagship(this.motionMode)) {
+    // 冷启动首帧直接以稳态呈现顶栏，消除启动屏退场后 170ms 空顶栏再弹入的细微闪烁；
+    // 后续切页返回首页时仍保留完整的旗舰弹簧横扫入场动效。
+    if (!SessionHeaderBar.coldMountDone || !Motion.isFlagship(this.motionMode)) {
+      SessionHeaderBar.coldMountDone = true;
       this.hdrEntered = true;
       return;
     }

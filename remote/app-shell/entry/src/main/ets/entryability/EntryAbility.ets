@@ -91,13 +91,15 @@ export default class EntryAbility extends UIAbility {
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
     AppCtx.bindAbility(this.context);
-    this.setupWindowSync(windowStage);
+    void this.setupWindowAndLoad(windowStage);
   }
 
-  private setupWindowSync(windowStage: window.WindowStage): void {
+  private async setupWindowAndLoad(windowStage: window.WindowStage): Promise<void> {
     try {
       const win: window.Window = windowStage.getMainWindowSync();
       AppCtx.bindWindow(win);
+      // 1. 预注入上次真实安全区高度与主题底色，在系统启动屏退场前完成全部窗口几何与配色就绪
+      SafeArea.preloadSavedInsets(this.context);
       const sysDark: boolean = AppStorage.get<boolean>('sysDark') === true;
       let savedTheme: string = THEME_AUTO;
       try {
@@ -106,31 +108,33 @@ export default class EntryAbility extends UIAbility {
       } catch (_e) {
         savedTheme = THEME_AUTO;
       }
-      // 在 loadContent 之前同步应用真实主题与窗口底色，彻底消除首帧深浅色/白底微闪
       applyTheme(savedTheme, sysDark);
       try {
         win.setWindowBackgroundColor(Tokens.bg);
       } catch (_e) {
       }
-      win.setWindowLayoutFullScreen(true).catch((e: BusinessError) => {
-        hilog.error(0x0000, TAG, 'layoutFullScreen failed: %{public}s', JSON.stringify(e));
-      });
       SafeArea.attach(win);
-      SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);
+
+      // 2. 等待全屏沉浸、系统栏隐藏与前景色全部落定后再 loadContent，彻底消除首帧安全区跳动与微闪
+      const initTasks: Array<Promise<void>> = [
+        win.setWindowLayoutFullScreen(true).catch((e: BusinessError) => {
+          hilog.error(0x0000, TAG, 'layoutFullScreen failed: %{public}s', JSON.stringify(e));
+        }),
+        win.setWindowSystemBarEnable(['status']).catch((e: BusinessError) => {
+          hilog.error(0x0000, TAG, 'barEnable failed: %{public}s', JSON.stringify(e));
+        }),
+        SafeArea.syncSystemBarAsync(Tokens.isDark, Tokens.bg)
+      ];
+      await Promise.all(initTasks);
+      SafeArea.refreshInsets(win);
       Adaptive.attach(win);
-      win.setWindowSystemBarEnable(['status']).catch((e: BusinessError) => {
-        hilog.error(0x0000, TAG, 'barEnable failed: %{public}s', JSON.stringify(e));
-      });
+
       windowStage.loadContent('pages/Index', (err) => {
         if (err.code) {
           hilog.error(0x0000, TAG, 'loadContent failed: %{public}s', JSON.stringify(err));
           return;
         }
         AppCtx.bindWindow(win);
-        try {
-          win.setWindowBackgroundColor(Tokens.bg);
-        } catch (_e) {
-        }
         SafeArea.attach(win);
         Adaptive.attach(win);
         SafeArea.setKeyboardResize(win);

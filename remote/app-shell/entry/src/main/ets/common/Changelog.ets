@@ -41,6 +41,21 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.2.4',
+    date: '2026-11-29',
+    channel: 'dev',
+    summary: 'Antigravity 排队/模型与推理强度切换/消息持久化与大图 413 全面修复、流式底部防跳变、已完成任务右滑清除、待发图片草稿留存及冷启动彻底消闪',
+    items: [
+      '网关为 Antigravity 及全部外部引擎补齐完整待发送队列（支持运行中排队、插队、重排、编辑、撤回与回合结束自动续发），解除手机端外部引擎排队限制',
+      '将外部引擎消息/图片/文件投递体积上限与 E2EE 信道同步提升至 36MB，彻底修复带图带文发送触发 HTTP 413 body too large 的问题',
+      'Antigravity 优先读取未截断全量转录消除正文中的 <truncated> 片段，并增强 Markdown 解析对 GFM 自动链接、<br> 换行与 HTML 实体的渲染支持',
+      '重构聊天流底部活跃气泡为独立驻留项、补齐 Antigravity 运行态防抖与 Hook 单源合并，彻底消除运行期间底部气泡跳变及上方气泡闪现',
+      '修复 Antigravity 手机端发送与回复在退出重进后因磁盘延迟丢失的问题，并将模型列表收敛为基础模型 + 推理强度分段切换且不再被历史磁盘模型覆盖',
+      '调整已完成任务步骤卡默认保留并新增跟手右滑清除手势（支持持久化记忆至新任务出现），并按会话持久化未发送的待发图片与文件草稿',
+      '在 EntryAbility 加载首帧前等待全屏与安全区落定、实现主题与系统栏幂等去重、首屏顶栏与缓存列表单帧协同呈现，彻底消除冷启动细微闪烁'
+    ]
+  },
+  {
     version: 'v3.2.3',
     date: '2026-11-29',
     channel: 'dev',

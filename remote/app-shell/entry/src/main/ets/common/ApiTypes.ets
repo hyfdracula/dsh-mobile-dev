@@ -267,7 +267,7 @@ export function defaultBackendCapabilities(backend: string): BackendCapabilities
     images: backend !== 'claude',
     files: false,
     modelSwitch: isBuiltinExt,
-    reasoningEffort: backend === 'codex',
+    reasoningEffort: backend === 'codex' || backend === 'antigravity',
     planMode: false,
     goalMode: false,
     compact: backend === 'codex',

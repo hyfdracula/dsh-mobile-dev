@@ -11,6 +11,11 @@ export const THEME_DARK: string = 'dark';
 export const THEME_LIGHT: string = 'light';
 
 let applyingColorMode: boolean = false;
+let hasAppliedTheme: boolean = false;
+let lastAppliedMode: string = '';
+let lastAppliedDark: boolean = true;
+let lastAppliedColorMode: ConfigurationConstant.ColorMode = ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
+let hasAppliedColorMode: boolean = false;
 
 /** 供 EntryAbility.onConfigurationUpdate 识别应用自身触发的 setColorMode 回调，防止污染 sysDark。 */
 export function isApplyingColorMode(): boolean {
@@ -48,6 +53,7 @@ export function applyTheme(modeIn: string, systemDarkIn: boolean): void {
   let effectiveSysDark: boolean = systemDarkIn;
 
   // 系统沉浸光感材质跟的是应用色彩模式：跟随系统时设为 NOT_SET 以便继续接收系统深浅色切换事件。
+  // 严格幂等保护：若 targetMode 与上次完全一致则不再重复调用 setColorMode，消除冷启动首帧二次合成微闪。
   try {
     const ctx = AppCtx.abilityOrNull();
     if (ctx !== null) {
@@ -56,11 +62,15 @@ export function applyTheme(modeIn: string, systemDarkIn: boolean): void {
         : (mode === THEME_DARK
           ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK
           : ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT);
-      applyingColorMode = true;
-      try {
-        ctx.getApplicationContext().setColorMode(targetMode);
-      } finally {
-        applyingColorMode = false;
+      if (!hasAppliedColorMode || targetMode !== lastAppliedColorMode) {
+        applyingColorMode = true;
+        try {
+          ctx.getApplicationContext().setColorMode(targetMode);
+          hasAppliedColorMode = true;
+          lastAppliedColorMode = targetMode;
+        } finally {
+          applyingColorMode = false;
+        }
       }
       if (mode === THEME_AUTO && ctx.config !== undefined && ctx.config.colorMode !== undefined) {
         if (ctx.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK ||
@@ -77,6 +87,13 @@ export function applyTheme(modeIn: string, systemDarkIn: boolean): void {
 
   const prevDark: boolean | undefined = AppStorage.get<boolean>('themeDark');
   const dark: boolean = resolveDark(mode, effectiveSysDark);
+  if (hasAppliedTheme && mode === lastAppliedMode && dark === lastAppliedDark && prevDark === dark) {
+    return;
+  }
+  hasAppliedTheme = true;
+  lastAppliedMode = mode;
+  lastAppliedDark = dark;
+
   Tokens.applyDark(dark);
   Mat.invalidate();
   SafeArea.syncSystemBar(dark, Tokens.bg);
