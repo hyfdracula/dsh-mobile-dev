@@ -21,6 +21,7 @@ import { AboutPanel, AboutRow } from './AboutPanel';
 import { AgentEnginesPanel } from './AgentEnginesPanel';
 import { AgentPanel } from './AgentPanel';
 import { AppearancePanel } from './AppearancePanel';
+import { ChangelogPanel } from './ChangelogPanel';
 import { ConnectAddressPanel } from './ConnectForm';
 import { ConnectPanel } from './ConnectPanel';
 import { DataStoragePanel } from './DataStoragePanel';
@@ -50,7 +51,7 @@ const PREF_GROUP_ROWS: NavRow[] = [
 
 const DATA_GROUP_ROWS: NavRow[] = [
   { id: 'data', name: '数据与存储', hint: '缓存空间、草稿与待发清理' },
-  { id: 'about', name: '关于与协议', hint: '版本、反馈与支持、隐私政策与开源许可' }
+  { id: 'about', name: '关于与协议', hint: '版本、更新说明、反馈与隐私协议' }
 ];
 
 /**
@@ -574,6 +575,7 @@ export struct SettingsPage {
     if (name === 'appearance') return '外观与交互';
     if (name === 'notify') return '通知';
     if (name === 'data') return '数据与存储';
+    if (name === 'about_changelog') return '更新说明';
     return '关于与协议';
   }
 
@@ -1036,9 +1038,16 @@ export struct SettingsPage {
           this.syncSubFromStack();
         }
       })
+    } else if (name === 'about_changelog') {
+      ChangelogPanel()
     } else {
       AboutPanel({
         rows: this.aboutRows(),
+        onChangelog: (): void => {
+          LinkLog.record('NAV', 'open about_changelog');
+          this.subStack.pushPathByName('about_changelog', null);
+          this.syncSubFromStack();
+        },
         onFeedback: (): void => {
           LinkLog.record('NAV', 'open feedback');
           this.subStack.pushPathByName('feedback', null);
@@ -1058,7 +1067,7 @@ export struct SettingsPage {
         title: this.subTitleOf(name),
         padTop: true,
         immersive: true,
-        subPageDepth: (name === 'agent_engines' || name === 'connect_address') ? 2 : 1,
+        subPageDepth: (name === 'agent_engines' || name === 'connect_address' || name === 'about_changelog') ? 2 : 1,
         rightKind: name === 'connect' ? 'icon' : 'none',
         rightIcon: $r('app.media.ic_scan'),
         onBack: () => { this.closeSub(); },

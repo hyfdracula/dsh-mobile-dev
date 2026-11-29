@@ -14,11 +14,12 @@ export interface AboutRow {
 }
 
 /**
- * 「关于与协议」：版本/环境概况 + 条件反馈入口 + 隐私政策/用户协议/开源许可。
+ * 「关于与协议」：版本/环境概况 + 历史版本更新说明 + 条件反馈入口 + 隐私政策/用户协议/开源许可。
  */
 @Component
 export struct AboutPanel {
   @Prop rows: AboutRow[] = [];
+  onChangelog: () => void = () => {};
   onFeedback: () => void = () => {};
   onLegal: (kind: LegalDocKind) => void = () => {};
 
@@ -53,7 +54,7 @@ export struct AboutPanel {
   }
 
   private legalStartIdx(): number {
-    return this.rows.length + (isFeedbackEnabled() ? 1 : 0);
+    return this.rows.length + 1 + (isFeedbackEnabled() ? 1 : 0);
   }
 
   @Builder
@@ -218,8 +219,13 @@ export struct AboutPanel {
           : null)
 
       Column({ space: 9 }) {
+        this.actionCard('更新说明', '查看历史版本与近期功能更新记录', 'act:chg', 32 + this.diagBaseIdx() * 58 + 56,
+          $r('sys.symbol.clock_fill'), 'blue', () => {
+            this.onChangelog();
+          })
+
         if (isFeedbackEnabled()) {
-          this.actionCard('反馈与支持', '提交问题、导出诊断日志与查看进度', 'act:fb', 32 + this.diagBaseIdx() * 58 + 56,
+          this.actionCard('反馈与支持', '提交问题、导出诊断日志与查看进度', 'act:fb', 32 + (this.diagBaseIdx() + 1) * 58 + 56,
             $r('sys.symbol.ellipsis_message_fill'), 'blue', () => {
               this.onFeedback();
             })
