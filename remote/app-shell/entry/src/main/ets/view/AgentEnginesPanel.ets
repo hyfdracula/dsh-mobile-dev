@@ -66,10 +66,12 @@ class EngineRowVm {
   commandText: string = '';
   hasPlugin: boolean = false;
   pluginName: string = '';
+  pluginDesc: string = '';
   pluginInstalled: boolean = false;
   pluginVersion: string = '';
   pluginUpToDate: boolean = false;
   pluginRemoteApproval: boolean = false;
+  pluginLiveConnected: boolean = false;
   busy: boolean = false;
 
   constructor(b: BackendInfo, busy: boolean = false) {
@@ -91,17 +93,23 @@ class EngineRowVm {
     if (p !== null && p.supported) {
       this.hasPlugin = true;
       this.pluginName = p.name;
+      this.pluginDesc = p.features !== undefined && p.features.length > 0
+        ? p.features.join(' · ')
+        : '毫秒级同步 · 重命名/归档/置顶/删除会话 · 远程工具审批';
       this.pluginInstalled = p.installed;
       this.pluginVersion = p.version;
       this.pluginUpToDate = p.upToDate;
       this.pluginRemoteApproval = p.remoteApproval;
+      this.pluginLiveConnected = p.liveConnected === true;
     } else {
       this.hasPlugin = false;
       this.pluginName = '';
+      this.pluginDesc = '';
       this.pluginInstalled = false;
       this.pluginVersion = '';
       this.pluginUpToDate = false;
       this.pluginRemoteApproval = false;
+      this.pluginLiveConnected = false;
     }
     this.busy = busy;
   }
@@ -265,28 +273,13 @@ struct EngineRowCard {
             .backgroundColor(Tokens.line)
 
           Row({ space: 8 }) {
-            Column({ space: 2 }) {
-              Row({ space: 6 }) {
-                Text(this.vm.pluginName)
-                  .fontSize(Tokens.fsFoot)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.fg)
-                Text(this.pluginStatusLabel())
-                  .fontSize(Tokens.fsCaption)
-                  .fontColor(this.vm.pluginInstalled ? Tokens.ok : Tokens.dim2)
-                  .backgroundColor(this.vm.pluginInstalled ? Tokens.doneBg : Tokens.surface2)
-                  .borderRadius(Tokens.rPill)
-                  .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-              }
-              .alignItems(VerticalAlign.Center)
-
-              Text('毫秒级同步 · 重命名/归档/置顶/删除会话 · 远程工具审批')
-                .fontSize(Tokens.fsCaption)
-                .fontColor(Tokens.dim2)
-                .maxLines(2)
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
+            Text(this.vm.pluginName)
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
 
             Row({ space: 6 }) {
               if (!this.vm.pluginInstalled || !this.vm.pluginUpToDate) {
@@ -325,6 +318,33 @@ struct EngineRowCard {
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
+
+          Row({ space: 6 }) {
+            Text(this.pluginStatusLabel())
+              .fontSize(Tokens.fsCaption)
+              .fontColor(this.vm.pluginInstalled ? Tokens.ok : Tokens.dim2)
+              .backgroundColor(this.vm.pluginInstalled ? Tokens.doneBg : Tokens.surface2)
+              .borderRadius(Tokens.rPill)
+              .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+            if (this.vm.pluginInstalled && this.vm.pluginLiveConnected) {
+              Text('实时已连')
+                .fontSize(Tokens.fsCaption)
+                .fontColor(Tokens.accent)
+                .backgroundColor(Tokens.accentSoft)
+                .borderRadius(Tokens.rPill)
+                .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          Text(this.vm.pluginDesc)
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim2)
+            .lineHeight(17)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
 
           if (this.vm.pluginInstalled) {
             Row({ space: 8 }) {

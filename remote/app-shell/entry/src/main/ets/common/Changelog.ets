@@ -41,6 +41,18 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.2.2',
+    date: '2026-11-29',
+    channel: 'dev',
+    summary: '多 Agent 桥接平台二期：OpenCode 守护服务、Claude 与 Codex 桥接 Hook 及全引擎会话管理',
+    items: [
+      '配套增强插件全覆盖：新增 OpenCode（v1/v2 双兼容插件）、Claude Code（settings.json 无损 Hook）与 Codex（hooks.json 增强桥接）一键安装、更新、卸载与远程工具审批开关。',
+      'OpenCode 守护服务接入：自动拉起并复用本机 opencode serve 无头守护进程，开放真实模型列表及会话重命名、置顶、归档、分支与删除。',
+      'Codex 守护连接池与原生全能力：接入 WebSocket capability-token 守护连接池热复用与断线自愈，打通会话重命名、置顶、归档、分支、上下文压缩与删除。',
+      'Claude Code 深度桥接：实时同步桌面终端运行状态与工具调用，并支持手机端重命名、置顶、归档、删除会话与远程工具审批。'
+    ]
+  },
+  {
     version: 'v3.2.1',
     date: '2026-11-29',
     channel: 'dev',

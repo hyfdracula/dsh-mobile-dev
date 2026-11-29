@@ -19,7 +19,7 @@ import { decodeBase64Flexible, generateX25519Keypair, x25519PublicFromPrivate } 
 import { isValidCustomBackendId, type CustomAcpBackendSpec } from './backends/types.ts'
 import { hostPort, isLocalHostHeader, lanAddresses, lanRank, tokenMatches } from './http-util.ts'
 
-export const VERSION = '3.2.1'
+export const VERSION = '3.2.2'
 export const DEFAULT_PORT = 8901
 export const PAIR_TTL_MS = 15 * 60 * 1000
 export const PAIR_FAIL_LIMIT = 8
@@ -65,6 +65,15 @@ export interface PushRegistration {
   updatedAt: number
 }
 
+/** 外部引擎会话补充元数据（供无原生置顶/归档注解字段的引擎做跨重启持久化）。 */
+export interface ExternalSessionMeta {
+  title?: string
+  pinned?: boolean
+  archived?: boolean
+  deleted?: boolean
+  updatedAt?: number
+}
+
 /** 落盘在 `<dshHome>/dsh-mobile.json` 中的完整结构。 */
 export interface MobileState {
   token: string
@@ -80,6 +89,7 @@ export interface MobileState {
   enabledBackends?: Record<string, boolean>
   customBackends?: CustomAcpBackendSpec[]
   bridgeApproval?: Record<string, boolean>
+  externalSessionMeta?: Record<string, ExternalSessionMeta>
 }
 
 /** 当前有效的 6 位一次性配对码，自带累计错误次数。 */
@@ -324,6 +334,79 @@ export function setBridgeApproval(backendId: string, enabled: boolean): void {
     delete next[backendId]
   }
   writeState({ bridgeApproval: next })
+}
+
+const MAX_EXTERNAL_SESSION_META = 600
+
+export function externalSessionMetaMap(): Record<string, ExternalSessionMeta> {
+  const raw = readState().externalSessionMeta
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out: Record<string, ExternalSessionMeta> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) continue
+    const o = v as Record<string, unknown>
+    out[k] = {
+      title: typeof o.title === 'string' && o.title.trim() !== '' ? o.title.trim() : undefined,
+      pinned: typeof o.pinned === 'boolean' ? o.pinned : undefined,
+      archived: typeof o.archived === 'boolean' ? o.archived : undefined,
+      deleted: typeof o.deleted === 'boolean' ? o.deleted : undefined,
+      updatedAt: typeof o.updatedAt === 'number' && Number.isFinite(o.updatedAt) ? o.updatedAt : undefined,
+    }
+  }
+  return out
+}
+
+export function getExternalSessionMeta(backendId: string, rawId: string): ExternalSessionMeta {
+  const map = externalSessionMetaMap()
+  return map[`${backendId}:${rawId}`] ?? {}
+}
+
+export function patchExternalSessionMeta(
+  backendId: string,
+  rawId: string,
+  patch: Partial<ExternalSessionMeta>,
+): ExternalSessionMeta {
+  const key = `${backendId}:${rawId}`
+  const map = externalSessionMetaMap()
+  const prev = map[key] ?? {}
+  const next: ExternalSessionMeta = {
+    ...prev,
+    ...patch,
+    updatedAt: Date.now(),
+  }
+  if (next.title !== undefined && next.title.trim() === '') delete next.title
+  if (next.pinned === false) delete next.pinned
+  if (next.archived === false) delete next.archived
+  if (next.deleted === false) delete next.deleted
+
+  if (!next.title && !next.pinned && !next.archived && !next.deleted) {
+    delete map[key]
+  } else {
+    map[key] = next
+  }
+
+  const keys = Object.keys(map)
+  if (keys.length > MAX_EXTERNAL_SESSION_META) {
+    const removable = keys
+      .filter((k) => !map[k]?.pinned && !map[k]?.archived)
+      .sort((a, b) => (map[a]?.updatedAt ?? 0) - (map[b]?.updatedAt ?? 0))
+    while (Object.keys(map).length > MAX_EXTERNAL_SESSION_META && removable.length > 0) {
+      const victim = removable.shift()
+      if (victim) delete map[victim]
+    }
+  }
+
+  writeState({ externalSessionMeta: map })
+  return next
+}
+
+export function clearExternalSessionMeta(backendId: string, rawId: string): void {
+  const key = `${backendId}:${rawId}`
+  const map = externalSessionMetaMap()
+  if (key in map) {
+    delete map[key]
+    writeState({ externalSessionMeta: map })
+  }
 }
 
 /** 本机 Bridge 独立密钥文件路径（权限 0600，仅 127.0.0.1 Hook 脚本可读，与手机配对令牌完全隔离）。 */

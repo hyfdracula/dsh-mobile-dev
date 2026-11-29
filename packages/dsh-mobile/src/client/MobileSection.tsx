@@ -1267,9 +1267,14 @@ export function MobileSection(): ReactNode {
                                 text={plugin.installed ? (plugin.upToDate ? `已就绪 v${plugin.version}` : `可更新 v${plugin.version}`) : '未安装'}
                                 tone={plugin.installed ? 'ok' : 'idle'}
                               />
+                              {plugin.installed && plugin.liveConnected
+                                ? <StatusBadge text="实时已连" tone="accent" />
+                                : null}
                             </div>
                             <div style={{ fontSize: 11.5, color: C.fgFaint, marginTop: 3 }}>
-                              解锁毫秒级 Hook 同步、手机端重命名/归档/置顶/删除会话与远程工具审批
+                              {Array.isArray(plugin.features) && plugin.features.length > 0
+                                ? plugin.features.join(' · ')
+                                : '解锁毫秒级 Hook 同步、手机端重命名/归档/置顶/删除会话与远程工具审批'}
                             </div>
                           </div>
                           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>

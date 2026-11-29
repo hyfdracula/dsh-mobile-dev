@@ -1,6 +1,6 @@
 /**
  * 本地 Bridge 回调总线（严格绑定 `127.0.0.1` 回环地址 + 独立 `bridge-secret.key` 常量时间鉴权）：
- * - 接收各宿主增强插件（如 Antigravity `agent-mobile-bridge`）毫秒级生命周期事件（`POST /api/bridge/event`）；
+ * - 统一接收四大宿主增强插件（Antigravity / OpenCode / Claude Code / Codex）毫秒级生命周期事件（`POST /api/bridge/event`）；
  * - 提供手机端可选远程工具审批挂起网关（`POST /api/bridge/approve`，离线或超时自动放行，绝不卡死桌面端）；
  * - 在内存中暂存由本机 Hook 上报的 Antigravity `ConversationService` 连接句柄（不落盘、不外泄）。
  */
@@ -14,6 +14,7 @@ export interface BridgeHookEvent {
   backend: BackendId
   rawId: string
   event: string
+  isStop?: boolean
   cwd?: string
   model?: string
   toolId?: string
@@ -46,12 +47,13 @@ interface AntigravityLsHandle {
   updatedAt: number
 }
 
-const READ_ONLY_TOOLS = new Set([
+export const BRIDGE_READ_ONLY_TOOLS = new Set([
   'read_file',
   'view_file',
   'view_file_outline',
   'view_code_item',
   'grep_search',
+  'grep_files',
   'find_by_name',
   'list_dir',
   'list_resources',
@@ -61,11 +63,37 @@ const READ_ONLY_TOOLS = new Set([
   'update_steps',
   'manage_task',
   'manage_subagents',
+  // Claude Code / OpenCode 只读与任务状态工具
+  'read',
+  'glob',
+  'grep',
+  'ls',
+  'list',
+  'todowrite',
+  'todoread',
+  'taskcreate',
+  'taskupdate',
+  'tasklist',
+  'taskget',
+  'websearch',
+  'webfetch',
+  'skill',
+])
+
+const STOP_EVENTS = new Set([
+  'stop',
+  'sessionend',
+  'session.idle',
+  'session.execution.succeeded',
+  'session.execution.failed',
+  'session.execution.interrupted',
+  'interrupt',
 ])
 
 const LS_ADDR_RE = /^(127\.0\.0\.1|localhost):\d{2,5}$/i
 const APPROVAL_TIMEOUT_MS = 24_000
 const LIVE_HOOK_TTL_MS = 90_000
+const HEARTBEAT_TTL_MS = 12 * 60 * 60 * 1000
 
 export function isStrictLoopbackRequest(req: IncomingMessage): boolean {
   const remote = (req.socket.remoteAddress ?? '').trim()
@@ -86,9 +114,28 @@ export function isStrictLoopbackRequest(req: IncomingMessage): boolean {
   return true
 }
 
+function pickFirstString(obj: Record<string, unknown>, keys: readonly string[]): string {
+  for (const k of keys) {
+    const v = obj[k]
+    if (typeof v === 'string' && v.trim() !== '') return v.trim()
+  }
+  return ''
+}
+
+function stringifyCompact(val: unknown, maxLen: number): string {
+  if (val === undefined || val === null) return ''
+  if (typeof val === 'string') return val.slice(0, maxLen)
+  try {
+    return JSON.stringify(val).slice(0, maxLen)
+  } catch {
+    return String(val).slice(0, maxLen)
+  }
+}
+
 export class BridgeBus {
   private readonly deps: BridgeBusDeps
   private antigravityLs: AntigravityLsHandle | null = null
+  private readonly backendHeartbeats = new Map<string, number>()
   private readonly liveSessions = new Map<string, { running: boolean; toolName?: string; updatedAt: number }>()
   private readonly pendingApprovals = new Map<string, PendingBridgeApproval>()
   private eventListener: ((ev: BridgeHookEvent) => void) | null = null
@@ -110,7 +157,18 @@ export class BridgeBus {
 
   hasLiveAntigravityLs(): boolean {
     if (!this.antigravityLs) return false
-    return Date.now() - this.antigravityLs.updatedAt < 12 * 60 * 60 * 1000
+    return Date.now() - this.antigravityLs.updatedAt < HEARTBEAT_TTL_MS
+  }
+
+  hasLiveBridge(backend: BackendId): boolean {
+    if (backend === 'antigravity' && this.hasLiveAntigravityLs()) return true
+    const ts = this.backendHeartbeats.get(backend)
+    if (!ts) return false
+    return Date.now() - ts < HEARTBEAT_TTL_MS
+  }
+
+  markBackendHeartbeat(backend: BackendId): void {
+    this.backendHeartbeats.set(backend, Date.now())
   }
 
   private captureLsFromBody(body: Record<string, unknown>): void {
@@ -232,6 +290,9 @@ export class BridgeBus {
     }
 
     if (path === '/api/bridge/ping' && method === 'GET') {
+      const reqUrl = new URL(req.url ?? '/api/bridge/ping', 'http://127.0.0.1')
+      const pingBackend = (reqUrl.searchParams.get('backend') ?? '').trim().toLowerCase()
+      if (pingBackend) this.markBackendHeartbeat(pingBackend as BackendId)
       send(res, 200, { ok: true })
       return true
     }
@@ -254,16 +315,21 @@ export class BridgeBus {
     const backend = (typeof body.backend === 'string' && body.backend.trim() !== ''
       ? body.backend.trim().toLowerCase()
       : 'antigravity') as BackendId
-    const rawId = typeof body.conversationId === 'string'
-      ? body.conversationId.trim()
-      : typeof body.sessionId === 'string'
-        ? body.sessionId.trim()
-        : ''
-    const hookEvent = typeof body.hookEventName === 'string'
-      ? body.hookEventName.trim()
-      : typeof body.event === 'string'
-        ? body.event.trim()
-        : ''
+    this.markBackendHeartbeat(backend)
+
+    const rawId = pickFirstString(body, [
+      'conversationId',
+      'sessionId',
+      'session_id',
+      'threadId',
+      'thread_id',
+    ])
+    const hookEvent = pickFirstString(body, [
+      'hookEventName',
+      'hook_event_name',
+      'event',
+      'type',
+    ])
 
     if (!rawId) {
       send(res, 200, { ok: true, decision: 'allow' })
@@ -273,14 +339,22 @@ export class BridgeBus {
     const tc = body.toolCall && typeof body.toolCall === 'object'
       ? (body.toolCall as Record<string, unknown>)
       : null
-    const toolName = typeof tc?.name === 'string' ? tc.name.trim() : ''
-    const toolId = typeof tc?.id === 'string' ? tc.id.trim() : ''
-    const toolArgs = tc?.args !== undefined ? JSON.stringify(tc.args).slice(0, 280) : ''
+    const toolName = (typeof tc?.name === 'string' && tc.name.trim() !== '')
+      ? tc.name.trim()
+      : pickFirstString(body, ['toolName', 'tool_name'])
+    const toolId = (typeof tc?.id === 'string' && tc.id.trim() !== '')
+      ? tc.id.trim()
+      : pickFirstString(body, ['toolId', 'tool_use_id', 'tool_id'])
+    const rawToolInput = tc?.args !== undefined
+      ? tc.args
+      : (body.toolInput !== undefined ? body.toolInput : body.tool_input)
+    const toolArgs = stringifyCompact(rawToolInput, 280)
 
+    const isStop = STOP_EVENTS.has(hookEvent.toLowerCase())
     const sessionKey = `${backend}:${rawId}`
-    if (hookEvent === 'Stop') {
+    if (isStop) {
       this.liveSessions.set(sessionKey, { running: false, updatedAt: Date.now() })
-    } else if (hookEvent) {
+    } else if (hookEvent && hookEvent.toLowerCase() !== 'sessionstart') {
       this.liveSessions.set(sessionKey, { running: true, toolName: toolName || undefined, updatedAt: Date.now() })
     }
 
@@ -288,13 +362,14 @@ export class BridgeBus {
       backend,
       rawId,
       event: hookEvent,
-      cwd: typeof body.cwd === 'string' ? body.cwd : undefined,
-      model: typeof body.modelName === 'string' ? body.modelName : undefined,
+      isStop,
+      cwd: pickFirstString(body, ['cwd', 'directory']) || undefined,
+      model: pickFirstString(body, ['modelName', 'model']) || undefined,
       toolId: toolId || undefined,
       toolName: toolName || undefined,
       toolInput: toolArgs || undefined,
       error: typeof body.error === 'string' ? body.error : undefined,
-      terminationReason: typeof body.terminationReason === 'string' ? body.terminationReason : undefined,
+      terminationReason: pickFirstString(body, ['terminationReason', 'reason']) || undefined,
     }
     try {
       this.eventListener?.(ev)
@@ -312,10 +387,10 @@ export class BridgeBus {
       this.deps.isRemoteApprovalEnabled(backend)
       && this.deps.canRouteApprovalToPhone()
       && toolName !== ''
-      && !READ_ONLY_TOOLS.has(toolName.toLowerCase())
+      && !BRIDGE_READ_ONLY_TOOLS.has(toolName.toLowerCase())
 
     if (!shouldGate) {
-      send(res, 200, { ok: true, decision: 'allow' })
+      send(res, 200, { ok: true, decision: 'allow', gated: false })
       return true
     }
 
@@ -335,7 +410,7 @@ export class BridgeBus {
       createdAt: Date.now(),
       questions: [
         {
-          header: '远程工具审批',
+          header: `${backend.toUpperCase()} 远程工具审批`,
           question: `允许桌面端执行工具 ${summaryText} 吗？`,
           multiSelect: false,
           options: [
@@ -366,7 +441,7 @@ export class BridgeBus {
     })
 
     await record(this.deps.logFile, `BRIDGE approve decided session=${ask.sessionId} decision=${decisionResult.decision}`)
-    send(res, 200, { ok: true, ...decisionResult })
+    send(res, 200, { ok: true, gated: true, ...decisionResult })
     return true
   }
 

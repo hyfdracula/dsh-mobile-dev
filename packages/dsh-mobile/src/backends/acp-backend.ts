@@ -67,7 +67,7 @@ export abstract class AcpSessionBackend implements AgentBackend {
     this.notifyHook = fn
   }
 
-  private emitNotify(rawId: string, kind: 'done' | 'asking', status?: string): void {
+  protected emitNotify(rawId: string, kind: 'done' | 'asking', status?: string): void {
     if (!this.notifyHook) return
     const title = this.sessions.get(rawId)?.title || this.defaultSessionTitle(false)
     try {

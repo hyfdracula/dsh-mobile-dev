@@ -727,7 +727,52 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
     }
 
     if (sub === 'commands' && method === 'GET') {
-      send(res, 200, { ok: true, commands: [] })
+      const cmds = driver.capabilities.compact
+        ? [{ name: 'compact', description: '压缩当前会话上下文窗口', section: 'commands' }]
+        : []
+      send(res, 200, { ok: true, commands: cmds })
+      return true
+    }
+
+    if (sub === 'commands/execute' && method === 'POST') {
+      const body = await readJson(req)
+      const line = typeof body.line === 'string' ? body.line.trim() : ''
+      if ((line === '/compact' || line.startsWith('/compact ')) && driver.compactSession) {
+        const ok = await driver.compactSession(rawId)
+        send(res, ok ? 200 : 500, ok
+          ? { ok: true, commandId: 'compact', kind: 'info', text: '已触发上下文压缩' }
+          : { error: `${driver.label} 上下文压缩执行失败` })
+        return true
+      }
+      send(res, 400, { error: `${driver.label} 暂不支持该斜杠指令` })
+      return true
+    }
+
+    if (sub === 'compact' && method === 'POST') {
+      if (!driver.compactSession) {
+        send(res, 400, { error: `${driver.label} 暂不支持上下文压缩` })
+        return true
+      }
+      const ok = await driver.compactSession(rawId)
+      await record(deps.logFile, `200 POST compact external session=${sessionId}`)
+      send(res, ok ? 200 : 500, ok ? { ok: true, sessionId } : { error: '压缩失败' })
+      return true
+    }
+
+    if (sub === 'fork' && method === 'POST') {
+      if (!driver.forkSession) {
+        send(res, 400, { error: `${driver.label} 暂不支持分支新会话` })
+        return true
+      }
+      const body = await readJson(req).catch((): Record<string, unknown> => ({}))
+      const atSeq = typeof body.atSeq === 'number' && Number.isFinite(body.atSeq) ? body.atSeq : undefined
+      const forkedSessionId = await driver.forkSession(rawId, { atSeq })
+      if (!forkedSessionId) {
+        send(res, 500, { error: `${driver.label} 分支创建失败` })
+        return true
+      }
+      await record(deps.logFile, `200 POST fork external session=${sessionId} child=${forkedSessionId}`)
+      send(res, 200, { ok: true, sessionId: forkedSessionId, atSeq: atSeq ?? null })
       return true
     }
 

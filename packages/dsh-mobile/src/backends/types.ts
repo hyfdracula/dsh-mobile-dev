@@ -236,6 +236,8 @@ export interface AgentBackend {
   archiveSession?(rawId: string, archived: boolean): Promise<boolean>
   pinSession?(rawId: string, pinned: boolean): Promise<boolean>
   deleteSession?(rawId: string): Promise<boolean>
+  forkSession?(rawId: string, opts?: { atSeq?: number }): Promise<string>
+  compactSession?(rawId: string): Promise<boolean>
   setNotifyHook?(fn: ((ev: BackendNotifyEvent) => void) | null): void
   isRunning(rawId: string): boolean
   dispose(): void

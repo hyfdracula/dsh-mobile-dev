@@ -188,7 +188,7 @@ export function apply(ctx: any, rawConfig?: Config): void {
     ensureBridgeSecret: () => resolveBridgeSecret(),
     isRemoteApprovalEnabled: (bid) => bridgeApprovalMap()[bid] === true,
     setRemoteApprovalEnabled: (bid, enabled) => setBridgeApproval(bid, enabled),
-    isLiveConnected: (bid) => (bid === 'antigravity' ? bridgeBus.hasLiveAntigravityLs() : false),
+    isLiveConnected: (bid) => bridgeBus.hasLiveBridge(bid),
   })
   pluginManager.syncInstalledConfigs()
 
@@ -201,20 +201,7 @@ export function apply(ctx: any, rawConfig?: Config): void {
     getCompanionPlugin: (id) => pluginManager.getPluginInfo(id),
     dshVersion: VERSION,
   })
-  const antigravityDriver = backendRegistry.getAntigravity()
-  antigravityDriver?.attachBridgeBus(bridgeBus)
-  bridgeBus.setListeners({
-    onEvent: (ev) => {
-      if (ev.backend === 'antigravity') {
-        antigravityDriver?.handleBridgeHookEvent(ev)
-      }
-    },
-    onApprovalChanged: (bid, rawId, ask) => {
-      if (bid === 'antigravity') {
-        antigravityDriver?.handleBridgeApprovalChanged(rawId, ask)
-      }
-    },
-  })
+  backendRegistry.attachBridgeBus(bridgeBus)
   const fsRoutes = createWorkspaceFsRoutes({
     controller,
     service,

@@ -3,6 +3,7 @@
  * - 统一管理内置外部后端（Codex / Claude Code / OpenCode / Antigravity）与动态自定义 ACP 引擎；
  * - 支持运行时热插拔自定义 ACP 引擎、配套增强插件状态查询、会话聚合与按 ID 前缀动态路由。
  */
+import type { BridgeBus } from '../bridge/bridge-bus.ts'
 import { AntigravityBackend } from './antigravity-backend.ts'
 import { ClaudeBackend } from './claude-backend.ts'
 import { CodexBackend } from './codex-backend.ts'
@@ -118,6 +119,44 @@ export class BackendRegistry {
   getAntigravity(): AntigravityBackend | null {
     const d = this.backends.get('antigravity')
     return d instanceof AntigravityBackend ? d : null
+  }
+
+  /** 将本地 Bridge 总线统一绑定到四大内置增强后端，路由毫秒级事件与手机远程审批状态。 */
+  attachBridgeBus(bus: BridgeBus): void {
+    const antigravity = this.backends.get('antigravity')
+    const opencode = this.backends.get('opencode')
+    const claude = this.backends.get('claude')
+    const codex = this.backends.get('codex')
+
+    if (antigravity instanceof AntigravityBackend) antigravity.attachBridgeBus(bus)
+    if (opencode instanceof OpenCodeBackend) opencode.attachBridgeBus(bus)
+    if (claude instanceof ClaudeBackend) claude.attachBridgeBus(bus)
+    if (codex instanceof CodexBackend) codex.attachBridgeBus(bus)
+
+    bus.setListeners({
+      onEvent: (ev) => {
+        if (ev.backend === 'antigravity' && antigravity instanceof AntigravityBackend) {
+          antigravity.handleBridgeHookEvent(ev)
+        } else if (ev.backend === 'opencode' && opencode instanceof OpenCodeBackend) {
+          opencode.handleBridgeHookEvent(ev)
+        } else if (ev.backend === 'claude' && claude instanceof ClaudeBackend) {
+          claude.handleBridgeHookEvent(ev)
+        } else if (ev.backend === 'codex' && codex instanceof CodexBackend) {
+          codex.handleBridgeHookEvent(ev)
+        }
+      },
+      onApprovalChanged: (bid, rawId, ask) => {
+        if (bid === 'antigravity' && antigravity instanceof AntigravityBackend) {
+          antigravity.handleBridgeApprovalChanged(rawId, ask)
+        } else if (bid === 'opencode' && opencode instanceof OpenCodeBackend) {
+          opencode.handleBridgeApprovalChanged(rawId, ask)
+        } else if (bid === 'claude' && claude instanceof ClaudeBackend) {
+          claude.handleBridgeApprovalChanged(rawId, ask)
+        } else if (bid === 'codex' && codex instanceof CodexBackend) {
+          codex.handleBridgeApprovalChanged(rawId, ask)
+        }
+      },
+    })
   }
 
   resolveBySessionId(sid: string): { backend: BackendId; rawId: string; driver: AgentBackend | null } {

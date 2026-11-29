@@ -256,24 +256,26 @@ export function defaultBackendCapabilities(backend: string): BackendCapabilities
       deleteSession: false
     };
   }
+  const isBuiltinExt: boolean =
+    backend === 'codex' || backend === 'claude' || backend === 'opencode' || backend === 'antigravity';
   return {
     listExistingSessions: true,
     historyReplay: true,
     streamDelta: true,
-    approval: backend !== 'claude',
+    approval: true,
     abort: true,
     images: backend !== 'claude',
     files: false,
-    modelSwitch: backend !== 'opencode',
+    modelSwitch: isBuiltinExt,
     reasoningEffort: backend === 'codex',
     planMode: false,
     goalMode: false,
-    compact: false,
-    fork: false,
-    archivePin: backend === 'antigravity',
+    compact: backend === 'codex',
+    fork: backend === 'codex' || backend === 'opencode',
+    archivePin: isBuiltinExt,
     webConsole: false,
-    renameSession: backend === 'antigravity',
-    deleteSession: backend === 'antigravity'
+    renameSession: isBuiltinExt,
+    deleteSession: isBuiltinExt
   };
 }
 
