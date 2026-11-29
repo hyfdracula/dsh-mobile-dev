@@ -41,6 +41,19 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.1.20',
+    date: '2026-11-29',
+    channel: 'dev',
+    summary: '修复引擎开关刷新、预设权限读取、深浅模式同步与 QQ 群跳转',
+    items: [
+      '电脑端智能体引擎列表拆分为独立响应子组件并加入乐观更新，点击切换引擎后开关与已开启状态立即生效。',
+      '修复「智能体预设与权限」全局入口与空闲会话读不出当前选项的问题，支持直接读取并保存电脑端全局默认预设与权限策略。',
+      '移除「插件管理」与「自动化任务」顶部的横向切换栏，保持各自页面独立简洁。',
+      '外观页「主题」更名为「深浅模式」并展示当前生效状态，修复切换深/浅色与切回跟随系统时的状态同步与重入异常。',
+      '反馈页点击「交流群 1131519744」在自动复制群号的同时通过 HarmonyOS openLink 尝试直达 QQ 群资料卡片，未安装 QQ 时自动提示已复制。'
+    ]
+  },
+  {
     version: 'v3.1.19',
     date: '2026-11-29',
     channel: 'dev',

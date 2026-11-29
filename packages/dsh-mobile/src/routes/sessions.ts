@@ -1293,12 +1293,49 @@ export function createSessionRoutes(deps: SessionRouteDeps): SessionRoutesBundle
         : typeof svc.list === 'function'
           ? await Promise.resolve(svc.list())
           : null
-      const current = presetCurrent(svc)
-      send(res, 200, { ok: true, presets: presetRows(raw, current), current, unavailable: false })
+      const sessionId = (url.searchParams.get('sessionId') ?? '').trim()
+      let current = ''
+      if (sessionId !== '' && sessionId !== '__global__') {
+        const agent: unknown = await resolveLiveAgent(sessionId)
+        if (agent !== null && agent !== undefined && typeof agent === 'object') {
+          const bag = agent as Record<string, unknown>
+          const cand = bag.presetId ?? (bag.preset as Record<string, unknown> | undefined)?.id ??
+            (bag.session as Record<string, unknown> | undefined)?.presetId
+          if (typeof cand === 'string' && cand.trim() !== '') {
+            current = cand.trim()
+          }
+          if (current === '' && typeof svc.currentOf === 'function') {
+            try {
+              const v = svc.currentOf(agent)
+              if (typeof v === 'string' && v.trim() !== '') current = v.trim()
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+      if (current === '') {
+        current = presetCurrent(svc)
+      }
+      if (current === '' && raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
+        const o = raw as Record<string, unknown>
+        const cand = String(o.current ?? o.selectedDefault ?? o.defaultId ?? '').trim()
+        if (cand !== '') current = cand
+      }
+      const rows = presetRows(raw, current)
+      if (current === '') {
+        const defRow = rows.find((r) => r.isDefault === true)
+        if (defRow && typeof defRow.id === 'string' && defRow.id !== '') {
+          current = defRow.id
+        }
+      }
+      send(res, 200, { ok: true, presets: rows, current, unavailable: false })
       return true
     }
 
-    const presetMatch = /^\/api\/sessions\/([^/]+)\/preset$/.exec(path)
+    const presetMatch = path === '/api/presets/default'
+      ? (['', '__global__'] as const)
+      : /^\/api\/sessions\/([^/]+)\/preset$/.exec(path)
     if (presetMatch !== null && method === 'POST') {
       const body = await readJson(req)
       const presetId = String(body.presetId ?? '').trim()
@@ -1312,22 +1349,24 @@ export function createSessionRoutes(deps: SessionRouteDeps): SessionRoutesBundle
         return true
       }
       const sessionId = decodeURIComponent(presetMatch[1] as string)
-      const agent: unknown = await resolveLiveAgent(sessionId)
-      if (agent !== null && agent !== undefined && typeof svc.select === 'function') {
-        try {
-          await Promise.resolve(svc.select(agent, presetId))
-          await record(deps.logFile, `200 POST preset session=${sessionId} preset=${presetId} scope=session`)
-          send(res, 200, { ok: true, selected: presetId, scope: 'session' })
-          return true
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error)
-          if (!/already started|locked/.test(message)) throw error
+      if (sessionId !== '' && sessionId !== '__global__') {
+        const agent: unknown = await resolveLiveAgent(sessionId)
+        if (agent !== null && agent !== undefined && typeof svc.select === 'function') {
+          try {
+            await Promise.resolve(svc.select(agent, presetId))
+            await record(deps.logFile, `200 POST preset session=${sessionId} preset=${presetId} scope=session`)
+            send(res, 200, { ok: true, selected: presetId, scope: 'session' })
+            return true
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            if (!/already started|locked/.test(message)) throw error
+          }
         }
       }
       const settings = deps.service('settings')
       if (settings !== null && typeof settings.update === 'function') {
         await Promise.resolve(settings.update('agent-preset-registry', { selectedDefault: presetId }, undefined))
-        await record(deps.logFile, `200 POST preset session=${sessionId} preset=${presetId} scope=global`)
+        await record(deps.logFile, `200 POST preset session=${sessionId || '__global__'} preset=${presetId} scope=global`)
         send(res, 200, { ok: true, selected: presetId, scope: 'global' })
         return true
       }
@@ -1351,32 +1390,54 @@ export function createSessionRoutes(deps: SessionRouteDeps): SessionRoutesBundle
         if (value === '') continue
         presets.push({ value, name: String(o.name ?? value), description: String(o.description ?? '') })
       }
+      let defaultPreset = String(cat?.defaultPreset ?? '').trim()
+      if (defaultPreset === '') {
+        try {
+          const cfg = (svc as Record<string, unknown>).config as Record<string, unknown> | undefined
+          if (cfg && typeof cfg.defaultPreset === 'string') {
+            defaultPreset = cfg.defaultPreset.trim()
+          }
+        } catch {
+          // ignore
+        }
+      }
       let current = ''
-      const sessionId = url.searchParams.get('sessionId') ?? ''
-      if (sessionId !== '') {
+      let scope: 'session' | 'global' = 'global'
+      const sessionId = (url.searchParams.get('sessionId') ?? '').trim()
+      if (sessionId !== '' && sessionId !== '__global__') {
         const agent: unknown = await resolveLiveAgent(sessionId)
         if (agent !== null && agent !== undefined) {
           const session = (agent as Record<string, unknown>).session
           if (session !== undefined && typeof svc.current === 'function') {
             try {
-              current = String(svc.current(session) ?? '')
+              const v = String(svc.current(session) ?? '').trim()
+              if (v !== '') {
+                current = v
+                scope = 'session'
+              }
             } catch {
               current = ''
             }
           }
         }
       }
+      if (current === '' && defaultPreset !== '') {
+        current = defaultPreset
+      }
       send(res, 200, {
         ok: true,
         presets,
         current,
-        defaultPreset: String(cat?.defaultPreset ?? ''),
+        defaultPreset,
+        scope,
         unavailable: false,
       })
       return true
     }
 
-    const permMatch = /^\/api\/sessions\/([^/]+)\/permission$/.exec(path)
+    const permMatch = path === '/api/permissions/default'
+      ? (['', '__global__'] as const)
+      : /^\/api\/sessions\/([^/]+)\/permission$/.exec(path)
     if (permMatch !== null && method === 'POST') {
       const body = await readJson(req)
       const preset = String(body.permission ?? '').trim()
@@ -1385,32 +1446,37 @@ export function createSessionRoutes(deps: SessionRouteDeps): SessionRoutesBundle
         return true
       }
       const svc = deps.service('permissionPresets')
-      if (svc === null || typeof svc.set !== 'function') {
+      if (svc === null) {
         send(res, 503, { error: 'permissionPresets service unavailable' })
         return true
       }
       const sessionId = decodeURIComponent(permMatch[1] as string)
-      const agent: unknown = await resolveLiveAgent(sessionId)
-      if (agent === null || agent === undefined) {
-        send(res, 404, { error: `no agent for session ${sessionId}` })
-        return true
-      }
-      const session = (agent as Record<string, unknown>).session
-      if (session === undefined) {
-        send(res, 404, { error: `session ${sessionId} has no session object` })
-        return true
-      }
-      svc.set(session, preset)
-      let current = preset
-      if (typeof svc.current === 'function') {
-        try {
-          current = String(svc.current(session) ?? preset)
-        } catch {
-          current = preset
+      if (sessionId !== '' && sessionId !== '__global__' && typeof svc.set === 'function') {
+        const agent: unknown = await resolveLiveAgent(sessionId)
+        const session = agent !== null && agent !== undefined ? (agent as Record<string, unknown>).session : undefined
+        if (session !== undefined) {
+          svc.set(session, preset)
+          let current = preset
+          if (typeof svc.current === 'function') {
+            try {
+              current = String(svc.current(session) ?? preset)
+            } catch {
+              current = preset
+            }
+          }
+          await record(deps.logFile, `200 POST permission session=${sessionId} preset=${preset} current=${current} scope=session`)
+          send(res, 200, { ok: true, preset, current, scope: 'session' })
+          return true
         }
       }
-      await record(deps.logFile, `200 POST permission session=${sessionId} preset=${preset} current=${current}`)
-      send(res, 200, { ok: true, preset, current })
+      const settings = deps.service('settings')
+      if (settings !== null && typeof settings.update === 'function') {
+        await Promise.resolve(settings.update('permission', { defaultPreset: preset }, undefined))
+        await record(deps.logFile, `200 POST permission session=${sessionId || '__global__'} preset=${preset} scope=global`)
+        send(res, 200, { ok: true, preset, current: preset, scope: 'global' })
+        return true
+      }
+      send(res, 404, { error: `no active session or global permission settings for ${sessionId || 'global'}` })
       return true
     }
 

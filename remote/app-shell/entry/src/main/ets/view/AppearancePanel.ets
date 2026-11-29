@@ -50,6 +50,7 @@ export struct AppearancePanel {
   onTextScale: (v: number) => void = () => {};
   onCompactHistory: (v: boolean) => void = () => {};
 
+  @StorageLink('themeMode') storedThemeMode: string = 'auto';
   @StorageLink('themeDark') themeDark: boolean = true;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('appIconStyle') appIconStyle: string = ICON_DARK;
@@ -58,6 +59,25 @@ export struct AppearancePanel {
   @State private entered: boolean = true;
   private enterTimer: number = -1;
   private wave: BloomWaveTracker = new BloomWaveTracker();
+
+  private activeThemeMode(): string {
+    const mode: string = this.storedThemeMode !== '' ? this.storedThemeMode : this.themeMode;
+    if (mode === 'dark' || mode === 'light' || mode === 'auto') {
+      return mode;
+    }
+    return 'auto';
+  }
+
+  private themeModeSubText(): string {
+    const mode: string = this.activeThemeMode();
+    if (mode === 'dark') {
+      return '当前：始终深色';
+    }
+    if (mode === 'light') {
+      return '当前：始终浅色';
+    }
+    return this.themeDark ? '当前：跟随系统（深色）' : '当前：跟随系统（浅色）';
+  }
 
   aboutToAppear(): void {
     if (Motion.isFlagship(this.motionMode)) {
@@ -205,7 +225,7 @@ export struct AppearancePanel {
       // 分组 1：外观显示（逐条独立卡片）
       this.sectionTitle('外观显示', 6, 'hdr:display', 0)
       Column({ space: 9 }) {
-        // 0. 主题
+        // 0. 深浅模式
         Row() {
           CardIcon({
             symbol: $r('sys.symbol.moon_fill'),
@@ -215,14 +235,22 @@ export struct AppearancePanel {
           })
           .margin({ right: 12 })
 
-          Text('主题')
-            .fontSize(Tokens.fsBodyLg)
-            .fontColor(Tokens.fg)
-            .layoutWeight(1)
+          Column() {
+            Text('深浅模式')
+              .fontSize(Tokens.fsBodyLg)
+              .fontColor(Tokens.fg)
+            Text(this.themeModeSubText())
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.dim2)
+              .margin({ top: 3 })
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
           PopupPicker({
             options: THEME_OPTIONS,
-            selected: this.themeMode,
-            title: '选择主题',
+            selected: this.activeThemeMode(),
+            title: '选择深浅模式',
             popupWidth: 204,
             onSelect: (id: string) => {
               this.onTheme(id);

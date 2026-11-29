@@ -9,6 +9,7 @@ import { Marks } from '../common/Marks';
 import { Net } from '../common/Net';
 import { PushBridge } from '../common/PushBridge';
 import { SafeArea } from '../common/SafeArea';
+import { isApplyingColorMode, THEME_AUTO } from '../common/Theme';
 
 const TAG: string = 'AgentMobile';
 
@@ -30,8 +31,15 @@ export default class EntryAbility extends UIAbility {
     this.takeSession(want);
   }
 
-  /** 系统深浅色变更时同步到 AppStorage，供跟随系统主题实时刷新 */
+  /** 系统深浅色变更时同步到 AppStorage，供跟随系统模式实时刷新（忽略手动固定深/浅色触发的回调） */
   onConfigurationUpdate(newConfig: Configuration): void {
+    if (isApplyingColorMode()) {
+      return;
+    }
+    const mode: string = AppStorage.get<string>('themeMode') ?? THEME_AUTO;
+    if (mode !== THEME_AUTO) {
+      return;
+    }
     if (newConfig.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK ||
       newConfig.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT) {
       const isDark: boolean = newConfig.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;

@@ -387,8 +387,8 @@ export class Api extends ApiTransport {
     await AgentConfigApi.selectModel(this, id, provider, model, effort);
   }
 
-  async presets(): Promise<PresetsResp> {
-    return await AgentConfigApi.presets(this);
+  async presets(id: string = ''): Promise<PresetsResp> {
+    return await AgentConfigApi.presets(this, id);
   }
 
   async permissions(id: string): Promise<PermsResp> {

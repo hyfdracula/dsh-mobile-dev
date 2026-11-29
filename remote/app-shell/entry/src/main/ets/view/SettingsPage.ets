@@ -45,7 +45,7 @@ const AGENT_GROUP_ROWS: NavRow[] = [
 ];
 
 const PREF_GROUP_ROWS: NavRow[] = [
-  { id: 'appearance', name: '外观与交互', hint: '主题、沉浸光感、应用图标与交互' },
+  { id: 'appearance', name: '外观与交互', hint: '深浅模式、沉浸光感、应用图标与交互' },
   { id: 'notify', name: '通知', hint: '回合完成提醒与系统权限' }
 ];
 
@@ -72,8 +72,8 @@ export struct SettingsPage {
   @Prop autoLan: boolean = true;
   @Prop @Watch('onHapticsProp') haptics: boolean = true;
   @Prop @Watch('onHdsProp') hdsOn: boolean = true;
-  themeMode: string = 'auto';
-  systemDark: boolean = true;
+  @Prop themeMode: string = 'auto';
+  @Prop systemDark: boolean = true;
   forceWan: boolean = false;
   defaultLan: string = '';
 
@@ -971,7 +971,7 @@ export struct SettingsPage {
           this.syncSubFromStack();
         },
         onOpenPresets: (): void => {
-          const p: ChatParam = { id: '', title: '智能体预设与权限' };
+          const p: ChatParam = { id: '', title: '全局默认配置' };
           this.rootStack.pushPathByName('presets', p);
         },
         onOpenExtras: (mode: string): void => {

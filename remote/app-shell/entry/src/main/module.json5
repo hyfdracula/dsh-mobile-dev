@@ -21,6 +21,12 @@
     "deviceTypes": [
       "phone"
     ],
+    "querySchemes": [
+      "mqqapi",
+      "mqqopensdkapi",
+      "mqqwpa",
+      "mqq"
+    ],
     "requestPermissions": [
       {
         "name": "ohos.permission.INTERNET"

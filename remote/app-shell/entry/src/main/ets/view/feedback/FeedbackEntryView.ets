@@ -1,3 +1,4 @@
+import { bundleManager, OpenLinkOptions } from '@kit.AbilityKit';
 import { AppCtx } from '../../common/AppCtx';
 import { copyText } from '../../common/Clipboard';
 import { appVersion } from '../../common/Feedback';
@@ -11,7 +12,7 @@ import { Tokens } from '../../common/Tokens';
 import { QQ_GROUP } from './FeedbackTypes';
 
 /**
- * 反馈入口视图：提交反馈 / 我的反馈 / 导出运行诊断日志 / QQ 交流群快捷复制（与外部设置页材质、错峰绽放统一）。
+ * 反馈入口视图：提交反馈 / 我的反馈 / 导出运行诊断日志 / QQ 交流群一键复制并跳转 QQ（与外部设置页材质、错峰绽放统一）。
  */
 @Component
 export struct FeedbackEntryView {
@@ -45,6 +46,54 @@ export struct FeedbackEntryView {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
     }
+  }
+
+  private async tryOpenExternalLink(url: string): Promise<boolean> {
+    try {
+      const canOpen: boolean = bundleManager.canOpenLink(url);
+      if (!canOpen) {
+        return false;
+      }
+      const ctx = AppCtx.abilityOrNull();
+      if (ctx === null) {
+        return false;
+      }
+      const opts: OpenLinkOptions = { appLinkingOnly: false };
+      await ctx.openLink(url, opts);
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  private async openQqGroup(groupId: string): Promise<void> {
+    Haptics.tap();
+    // 先把群号写入剪贴板，即使 QQ 仅拉起首页也可直接粘贴搜索
+    await copyText(groupId, '');
+    const groupCardUrl: string =
+      'mqqapi://card/show_pslcard?src_type=internal&version=1&card_type=group&uin=' +
+      encodeURIComponent(groupId) + '&source=external';
+    const groupChatUrl: string =
+      'mqqwpa://im/chat?chat_type=group&uin=' + encodeURIComponent(groupId);
+    const qqRootUrl: string = 'mqq://';
+
+    if (await this.tryOpenExternalLink(groupCardUrl)) {
+      LinkLog.record('NAV', 'open qq group via mqqapi');
+      Toast.ok('群号 ' + groupId + ' 已复制，正在跳转 QQ 群');
+      return;
+    }
+    if (await this.tryOpenExternalLink(groupChatUrl)) {
+      LinkLog.record('NAV', 'open qq group via mqqwpa');
+      Toast.ok('群号 ' + groupId + ' 已复制，正在跳转 QQ 群');
+      return;
+    }
+    if (await this.tryOpenExternalLink(qqRootUrl)) {
+      LinkLog.record('NAV', 'open qq root via mqq');
+      Toast.ok('群号 ' + groupId + ' 已复制，正在打开 QQ');
+      return;
+    }
+    LinkLog.record('NAV', 'qq scheme unavailable, clipboard fallback');
+    Toast.info('未检测到 QQ，群号 ' + groupId + ' 已复制');
   }
 
   private async exportDiagLog(): Promise<void> {
@@ -175,8 +224,8 @@ export struct FeedbackEntryView {
         }
       )
       if (QQ_GROUP !== '') {
-        this.entryRow('交流群 ' + QQ_GROUP, '点此复制群号，进群反馈交流', 'fb:qq', 306, () => {
-          void copyText(QQ_GROUP, '群号已复制');
+        this.entryRow('交流群 ' + QQ_GROUP, '点此复制群号并跳转 QQ 进群交流', 'fb:qq', 306, () => {
+          void this.openQqGroup(QQ_GROUP);
         })
       }
 

@@ -25,10 +25,10 @@ export struct ShellPage {
   api: Api = new Api('', '');
   @Prop wanBase: string = '';
   @Prop token0: string = '';
-  themeMode: string = 'auto';
-  systemDark: boolean = true;
+  @Prop themeMode: string = 'auto';
+  @Prop systemDark: boolean = true;
   @Prop netMode: string = 'auto';
-  haptics: boolean = true;
+  @Prop haptics: boolean = true;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   defaultLan: string = '';
   onReset: () => void = () => {};
