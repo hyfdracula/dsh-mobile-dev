@@ -41,6 +41,16 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.2.6',
+    date: '2026-11-30',
+    channel: 'dev',
+    summary: '修复 Antigravity 桌面端侧栏常驻显示 1 task running 的问题，升级 mobile-relay 为标准 UI Plugin Sidecar',
+    items: [
+      '将 Antigravity 配套桥接 Sidecar（mobile-relay）升级为声明 has_web_ui 并接入官方 sidecar_sdk 的标准插件 Sidecar，不再被桌面端误计为持续运行中的后台任务（消除 1 task running 提示）',
+      '同步在 Sidecar 辅助视图中提供极简连接状态页，保持每 15 秒本机回环心跳与桌面/手机实时双向同步'
+    ]
+  },
+  {
     version: 'v3.2.5',
     date: '2026-11-30',
     channel: 'dev',

@@ -244,27 +244,46 @@ function buildAntigravitySidecarJson(): Record<string, unknown> {
     command: 'node',
     args: ['main.mjs'],
     restart_policy: 'always',
-    display_name: 'Agent Mobile 双向同步桥接',
+    display_name: 'Agent Mobile 桥接',
     description: '保持 Antigravity 桌面端与 Agent Mobile 手机端实时双向同步（纯本机回环心跳，网关离线时静默待机）。',
+    has_web_ui: true,
+    agent_permissions: {
+      allows_user_interactions: false,
+    },
+    ui_config: {
+      display_name: 'Agent Mobile 桥接',
+      views: [
+        {
+          path: '/',
+          entrypoint: 'SIDECAR_UI_ENTRYPOINT_AUX_PANE',
+          title: 'Agent Mobile',
+        },
+      ],
+    },
   }
 }
 
 function buildAntigravitySidecarScript(version: string): string {
   return `#!/usr/bin/env node
 /**
- * Agent Mobile Bidirectional Sync Sidecar for Google Antigravity (v${version})
- * Managed by Antigravity Desktop App; pushes live loopback Language Server handle to local gateway.
+ * Agent Mobile Bidirectional Sync UI-Plugin Sidecar for Google Antigravity (v${version})
+ * Uses official sidecar_sdk SidecarApp (has_web_ui: true so it never inflates "task running" count)
+ * while pushing live loopback Language Server handle to local gateway.
  * Strictly loopback-only and fail-open: never interferes with desktop IDE if gateway is offline.
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+const VERSION = ${JSON.stringify(version)}
 const sidecarDir = dirname(fileURLToPath(import.meta.url))
 const cfgPath = join(sidecarDir, '..', '..', 'bridge-config.json')
 const HEARTBEAT_MS = 15_000
 
 let stopped = false
+let lastOkAt = 0
+let lastErr = ''
+let lastGatewayUrl = ''
 
 function loadConfig() {
   try {
@@ -286,12 +305,13 @@ async function sendHeartbeat() {
   if (stopped) return
   const rt = loadConfig()
   if (!rt) return
+  lastGatewayUrl = rt.gatewayUrl
   const lsAddress = (process.env.ANTIGRAVITY_LS_ADDRESS || '').trim()
   const csrfToken = (process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim()
   const agentApiExe = (process.env.ANTIGRAVITY_AGENTAPI_EXE || '').trim()
   if (!/^(127\\.0\\.0\\.1|localhost):\\d+$/.test(lsAddress) || !csrfToken) return
   try {
-    await fetch(rt.gatewayUrl + '/api/bridge/heartbeat', {
+    const res = await fetch(rt.gatewayUrl + '/api/bridge/heartbeat', {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -306,11 +326,62 @@ async function sendHeartbeat() {
       }),
       signal: AbortSignal.timeout(2500),
     })
-  } catch {
+    if (res.ok) {
+      lastOkAt = Date.now()
+      lastErr = ''
+    } else {
+      lastErr = 'HTTP ' + String(res.status)
+    }
+  } catch (err) {
     // gateway offline or restarting: fail-open silently and retry on next tick
+    lastErr = err instanceof Error ? err.message : String(err)
   }
 }
 
+function renderStatusHtml() {
+  const online = lastOkAt > 0 && Date.now() - lastOkAt < 45_000
+  const dotColor = online ? '#22c55e' : '#94a3b8'
+  const stateLabel = online ? '桌面与手机实时双向同步已连接' : '等待本地 Agent Mobile 网关响应'
+  const tsText = lastOkAt > 0 ? new Date(lastOkAt).toLocaleTimeString() : '--'
+  const gwText = lastGatewayUrl || 'http://127.0.0.1:8901'
+  return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+    + '<title>Agent Mobile 桥接</title>'
+    + '<style>:root{color-scheme:light dark}body{margin:0;padding:18px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:transparent;color:inherit}'
+    + '.card{border:1px solid rgba(128,128,128,.24);border-radius:14px;padding:16px;background:rgba(128,128,128,.08)}'
+    + '.row{display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px;margin-bottom:8px}'
+    + '.dot{width:8px;height:8px;border-radius:50%;background:' + dotColor + ';flex:none}'
+    + '.meta{font-size:12px;opacity:.76;line-height:1.7}</style></head><body>'
+    + '<div class="card"><div class="row"><span class="dot"></span><span>' + stateLabel + '</span></div>'
+    + '<div class="meta">插件版本：v' + VERSION + '<br>本机网关：' + gwText + '<br>最近心跳：' + tsText
+    + (lastErr && !online ? '<br>状态提示：网关未启动或重启中，上线后自动重连' : '')
+    + '</div></div></body></html>'
+}
+
+async function bootWebUiIfAvailable() {
+  if (!process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) return
+  try {
+    const sdk = await import('sidecar_sdk')
+    if (sdk && typeof sdk.SidecarApp === 'function') {
+      const app = new sdk.SidecarApp()
+      app.page('/', () => new sdk.Response(renderStatusHtml(), {
+        contentType: 'text/html; charset=utf-8',
+        headers: { 'Cache-Control': 'no-store' },
+      }))
+      app.api('/status', () => ({
+        ok: true,
+        version: VERSION,
+        online: lastOkAt > 0 && Date.now() - lastOkAt < 45_000,
+        lastOkAt,
+        gatewayUrl: lastGatewayUrl,
+      }), 'GET')
+      app.run()
+    }
+  } catch {
+    // fallback: keep pure heartbeat loop alive even if sidecar_sdk is absent
+  }
+}
+
+void bootWebUiIfAvailable()
 void sendHeartbeat()
 const timer = setInterval(() => {
   void sendHeartbeat()

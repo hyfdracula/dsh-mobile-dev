@@ -225,7 +225,8 @@
       - 手机点击新建会话在桌面在线时先返回轻量草稿 ID（`draft-*`），首次发消息时携带用户选定的模型、工作区匹配的 `projectId`（解析 `~/.gemini/config/projects/*.json`）与首条 `prompt` 调用 `CreateConversation` 并建立 `draft <-> realCid` 内存别名映射，后续第 2+ 轮统一走 `agentapi send-message`；
       - `bridge-bus.ts` 解析 `ANTIGRAVITY_AGENTAPI_EXE` 或 `agentapi.bat` 内的真实 `language_server.exe` 通过 `execFile(..., ['agentapi', ...args])` 无壳直调，零转义损坏；
       - 投递正文以 `[Agent Mobile 手机消息]` 前缀标记（图片先落盘 `~/.dsh/mobile-uploads/` 并附 `[Agent Mobile 附件]` 指示 `read_file` 查看），`antigravity-transcript.ts` 仅对带该标记的 `SYSTEM_MESSAGE` 剥离封装并还原为原生 `role: 'user'` 气泡，普通系统通知仍保持隐藏；
-      - 手机点击停止时通过 `BridgeBus.requestAbort` 配合 `PreInvocation`/`PostInvocation` 返回 `terminationBehavior: 'terminate'` 与 `PreToolUse` 返回 `decision: 'deny'` 优雅叫停桌面回合。
+      - 手机点击停止时通过 `BridgeBus.requestAbort` 配合 `PreInvocation`/`PostInvocation` 返回 `terminationBehavior: 'terminate'` 与 `PreToolUse` 返回 `decision: 'deny'` 优雅叫停桌面回合；
+      - **Sidecar 必设 `has_web_ui: true` 坑**：Antigravity 桌面端会将未声明 `"has_web_ui": true` 的常驻 Sidecar 归类为“正在运行的后台任务/自动化”，导致侧栏一直显示 `1 task running`；`mobile-relay/sidecar.json` 必须声明 `"has_web_ui": true` 与 `ui_config`（`SIDECAR_UI_ENTRYPOINT_AUX_PANE`）并在 `main.mjs` 中接入官方 `sidecar_sdk` 的 `SidecarApp`，才能归入标准 UI 插件而非运行中任务。
 
 ---
 
