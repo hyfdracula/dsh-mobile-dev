@@ -41,6 +41,18 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.2.8',
+    date: '2026-11-30',
+    channel: 'dev',
+    summary: '全站沉浸态顶部渐变遮罩统一对齐聊天页高度，并修复手动进入对应聊天页后华为 Push 推送状态栏图标未自动移除的问题',
+    items: [
+      '重构 TopFade 顶部同色渐隐组件为全站响应式统一高度：沉浸光感态下会话列表、设置及全部子页与聊天页统一对齐为 topInset + 18vp，彻底消除列表与设置页顶部过长遮罩发雾并实时响应沉浸开关切换；经典实色态统一使用 topInset + 68vp',
+      '修复收到华为 Push Kit 推送后手动打开应用进入对应聊天页（非点击通知横幅直达）时顶部状态栏通知图标残留的问题：撤回会话通知时自动扫描存量活跃通知并按真实 (id, label) 双参重载精准撤回，同时结合 HarmonyOS API 24+ getNotificationParameters 匹配 sessionId 与会话标题兜底',
+      '修复后台 Push 推送到达后手动进入聊天页时因本地未读集合尚未入账导致桌面角标未清零的问题，全部已读且无其他会话残留时自动清扫状态栏并同步角标归零',
+      '优化配对连接失败时的通道诊断提示：多通道均不可达时明确透出公网隧道离线（如 HTTP 530）或网络错误原因，并修正失败卡片仍残留「正在尝试第 N/N 条通道」文案的问题'
+    ]
+  },
+  {
     version: 'v3.2.7',
     date: '2026-11-30',
     channel: 'dev',

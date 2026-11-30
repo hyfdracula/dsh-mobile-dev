@@ -284,7 +284,7 @@ export struct ChatPage {
     this.pinKeyboard();
     this.titleNow = this.param.title;
     Marks.clear(this.param.id);
-    Unread.markRead(this.param.id);
+    Unread.markRead(this.param.id, undefined, this.titleNow);
     this.draft = Drafts.get(this.param.id);
     this.pendImgs = Drafts.getImages(this.param.id);
     this.pendFiles = Drafts.getFiles(this.param.id);
@@ -333,7 +333,7 @@ export struct ChatPage {
     if (this.appFg === true) {
       this.acquireKbPin();
       this.refreshWinHeight();
-      Unread.markRead(this.param.id);
+      Unread.markRead(this.param.id, undefined, this.titleNow);
       void this.refreshSoft();
       this.startRealtimeStream();
     } else {
@@ -344,7 +344,7 @@ export struct ChatPage {
 
   private markReadIfForeground(): void {
     if (this.alive && this.appFg === true) {
-      Unread.markRead(this.param.id);
+      Unread.markRead(this.param.id, undefined, this.titleNow);
     }
   }
 

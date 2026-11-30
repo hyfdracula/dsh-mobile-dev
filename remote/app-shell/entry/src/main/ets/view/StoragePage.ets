@@ -938,7 +938,7 @@ export struct StoragePage {
         .align(Alignment.Top)
       }
 
-      TopFade({ fadeHeight: this.topInset + 68 })
+      TopFade()
       Column() {
         PageHeader({
           title: '存储空间',

@@ -254,11 +254,26 @@ export struct PageHeader {
   }
 }
 
-/** 顶部同色渐隐：滚上来的内容在浮动标题下淡出，静止态下方卡片首行文字清晰不发雾。 */
+/**
+ * 顶部同色渐隐：
+ * - 沉浸态（hdsOn = true）全站统一对齐聊天页，固定 topInset + 18，仅托住状态栏而不遮挡顶栏玻璃折射；
+ * - 经典实色态（hdsOn = false）全站统一使用 topInset + solidExtra（默认 68vp）；
+ * - 若显式传入大于 0 的 fadeHeight，则按显式高度渲染。
+ */
 @Component
 export struct TopFade {
-  fadeHeight: number = 80;
+  @Prop fadeHeight: number = 0;
+  @Prop solidExtra: number = 68;
   @StorageLink('themeBg') themeBg: string = Tokens.bg;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('topInset') topInset: number = 40;
+
+  private resolvedHeight(): number {
+    if (this.fadeHeight > 0) {
+      return this.fadeHeight;
+    }
+    return this.hdsOn ? (this.topInset + 18) : (this.topInset + this.solidExtra);
+  }
 
   private transparentStop(): string {
     const raw: string = this.themeBg.startsWith('#') ? this.themeBg.slice(1) : this.themeBg;
@@ -269,7 +284,7 @@ export struct TopFade {
   build() {
     Row()
       .width('100%')
-      .height(this.fadeHeight)
+      .height(this.resolvedHeight())
       .linearGradient({
         angle: 180,
         colors: [[this.themeBg, 0.0], [this.themeBg, 0.42], [this.transparentStop(), 1.0]]

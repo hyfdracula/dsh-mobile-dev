@@ -242,7 +242,7 @@ export struct ExtrasPanel {
 
       // 顶部渐隐层
       Column() {
-        TopFade({ fadeHeight: this.showModeSwitcher() ? (this.topInset + 108) : (this.topInset + 68) })
+        TopFade({ solidExtra: this.showModeSwitcher() ? 108 : 68 })
       }
       .width('100%')
       .hitTestBehavior(HitTestMode.None)

@@ -155,7 +155,7 @@ export struct ChatTopBackdrop {
 
   build() {
     Column() {
-      TopFade({ fadeHeight: this.hdsOn ? (this.topInset + 18) : (this.topInset + 70) })
+      TopFade()
     }
     .width('100%')
     .hitTestBehavior(HitTestMode.None)

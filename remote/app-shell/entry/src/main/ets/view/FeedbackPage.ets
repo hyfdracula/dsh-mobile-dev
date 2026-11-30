@@ -476,7 +476,7 @@ export struct FeedbackPage {
           .align(Alignment.Top)
         }
 
-        TopFade({ fadeHeight: this.topInset + 68 })
+        TopFade()
         Column() {
           PageHeader({
             title: this.titleOf(name),
@@ -554,7 +554,7 @@ export struct FeedbackPage {
         .edgeEffect(EdgeEffect.Spring)
         .align(Alignment.Top)
 
-        TopFade({ fadeHeight: this.topInset + 68 })
+        TopFade()
         Column() {
           PageHeader({
             title: '反馈与支持',

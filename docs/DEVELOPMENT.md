@@ -119,7 +119,7 @@
 
 ## 5. 血泪避坑录（必读）
 
-### 5.1 HarmonyOS 6 / ArkTS 十二大深坑
+### 5.1 HarmonyOS 6 / ArkTS 十七大深坑
 
 1. **`systemMaterial(ImmersiveMaterial)` 作用域白名单坑**
    - **现象**：在普通 `Column` / `Stack` / 自定义浮层上调用 `.systemMaterial(...)` 完全无模糊、变成透明底或死黑块。
@@ -187,6 +187,14 @@
 15. **`LazyForEach` 置顶/归档硬跳坑（必须用增量差异而非 `onDataReloaded`）**
     - **现象**：会话列表点击「置顶 / 取消置顶」时卡片瞬间硬跳到顶部或下方，无过渡动画。
     - **根因与解法**：`SessionDataSource.replaceAll` 直接调用 `onDataReloaded()` 会令 `LazyForEach` 放弃逐项动画；新增 `SessionDataSource.replaceWithDiff(next)` 精确派发 `onDataDelete` 与 `onDataAdd`，在 `SessionList.applyListMutationAnimated` 中先为目标卡片绑定 `.geometryTransition('pin_fly_' + id, { follow: true })`，再于下一帧在 `animateTo(Motion.baseElastic())` 内执行增量差异更新，实现卡片弹性飞升与邻卡顺滑让位。
+
+16. **全站顶部同色渐隐遮罩（`TopFade`）高度割裂与非响应式坑**
+    - **现象**：聊天页沉浸态顶部渐隐为 `topInset + 18vp`，而会话列表与设置等页面硬编码为 `topInset + 68vp` 导致顶部发雾高度不统一，且 `TopFade.fadeHeight` 原为普通属性非 `@Prop`，切换沉浸/经典皮肤时不会实时刷新。
+    - **根因与解法**：`Chrome.ets` 的 `TopFade` 统一改为 `@Prop fadeHeight: number = 0`、`@Prop solidExtra: number = 68`、`@StorageLink('hdsOn')` 与 `@StorageLink('topInset')` 响应式计算——沉浸态（`hdsOn = true`）全站统一对齐聊天页 `topInset + 18vp`（仅托住状态栏，不遮挡顶栏玻璃折射），经典实色态（`hdsOn = false`）统一使用 `topInset + solidExtra`（默认 `68vp`，带切换条的 `ExtrasPanel` 为 `108vp`）。
+
+17. **华为 Push Kit 远程通知手动进入聊天页后状态栏图标未清除坑**
+    - **现象**：收到华为 Push Kit 后台推送后，用户不点击通知横幅而是手动点桌面图标进入应用再点进对应聊天页，手机顶部状态栏的通知图标及角标仍残留未移除。
+    - **根因与解法**：Push Kit（`push-type: 0`）代发的远程通知在 HarmonyOS 通知服务（ANS）中常带有非空 `label`（或系统映射 ID），仅调用单参 `notificationManager.cancel(id)` 按空标签匹配会静默失败（`1600007`）；同时后台推送到达时应用未运行，桌面角标已被 Push Kit `badge.addNum: 1` 累加但本地 `Unread.set` 尚未记入该会话。解法是在 `Notifier.cancelSession(sessionId, titleHint, remainingUnread)` 中先尝试本地空标签撤回，再调用 `notificationManager.getActiveNotifications()` 扫描全部存量通知，结合 `id === noteId(sessionId)`、HarmonyOS API 24+ `getNotificationParameters(id, label)` 解析 `wantParameters.sessionId`、`extraInfo` 与标题片段匹配后以真实 `(id, label)` 双参重载精准撤回；当 `remainingUnread === 0` 且无其他已知会话通知残留时自动执行 `notificationManager.cancelAll()` 兜底清扫；同时 `Unread.markRead` 即使在 `!dirty` 路径也强制调用 `Notifier.syncBadge(remainingTotal)` 将桌面角标归零，所有进入/活跃浏览聊天页入口均传入 `titleHint`。
 
 ### 5.2 Windows 电脑端网关与多引擎十四大深坑
 

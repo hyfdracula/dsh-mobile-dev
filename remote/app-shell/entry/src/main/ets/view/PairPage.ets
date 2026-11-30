@@ -331,6 +331,9 @@ export struct PairPage {
         ? (e as Error).message
         : '暂时连不上电脑，请确认电脑上的 DSH 正在运行后重试。';
       this.stageIdx = e instanceof PairError ? 2 : 1;
+      this.stageDetail = e instanceof PairError
+        ? '电脑端已响应，请核对配对码或电脑连接开关'
+        : ('已尝试全部 ' + String(list.length) + ' 条通道，均未连通');
       this.stageErr = msg;
       this.err = msg;
       this.scrollToFeedback();
@@ -455,6 +458,9 @@ export struct PairPage {
         ? (e as Error).message
         : '暂时连不上该地址，请检查网络或电脑服务状态。';
       this.stageIdx = e instanceof PairError ? 2 : 1;
+      this.stageDetail = e instanceof PairError
+        ? '电脑端已响应，请核对长期访问令牌'
+        : '无法连通该地址，请检查网络与隧道状态';
       this.stageErr = msg;
       this.err = msg;
       this.scrollToFeedback();
@@ -1237,7 +1243,7 @@ export struct PairPage {
       .edgeEffect(EdgeEffect.Spring)
       .align(Alignment.Top)
 
-      TopFade({ fadeHeight: this.topInset + 68 })
+      TopFade()
       Column() {
         PageHeader({
           title: this.isPrepareMode() ? '电脑端准备' : '连接电脑',

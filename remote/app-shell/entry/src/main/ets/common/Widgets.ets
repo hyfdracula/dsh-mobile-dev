@@ -305,7 +305,7 @@ export struct ConnectionStageCard {
       .margin({ top: 12 })
       .alignItems(HorizontalAlign.Start)
 
-      if (this.detail !== '') {
+      if (this.detail !== '' && !(this.errorText !== '' && this.detail.startsWith('正在'))) {
         Text(this.detail)
           .fontSize(Tokens.fsFoot)
           .fontColor(Tokens.dim2)

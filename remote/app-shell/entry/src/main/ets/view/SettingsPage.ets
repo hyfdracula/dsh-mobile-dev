@@ -1135,7 +1135,7 @@ export struct SettingsPage {
           .width('100%').height('100%').scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring).align(Alignment.Top)
 
-          TopFade({ fadeHeight: this.topInset + 68 })
+          TopFade()
         }
         .width('100%').height('100%').backgroundColor(this.themeBg)
       }
@@ -1195,7 +1195,7 @@ export struct SettingsPage {
             .width('100%').height('100%').scrollBar(BarState.Off)
             .edgeEffect(EdgeEffect.Spring).align(Alignment.Top)
 
-            TopFade({ fadeHeight: this.topInset + 68 })
+            TopFade()
             this.rootHeader()
           }
           .width('100%').height('100%').backgroundColor(this.themeBg)

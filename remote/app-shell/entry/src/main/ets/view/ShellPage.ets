@@ -198,7 +198,7 @@ export struct ShellPage {
         this.lastAsked.set(row.id, askingNow);
         if (askingNow && !wasAsking) {
           if (this.isActivelyViewing(row.id)) {
-            Unread.markRead(row.id, scopeId);
+            Unread.markRead(row.id, scopeId, title);
           } else {
             Unread.markUnread(row.id, scopeId);
             if (!baseline && !fromBg) {
@@ -230,7 +230,7 @@ export struct ShellPage {
           if (this.notifiedTurn.get(row.id) !== finishedKey) {
             this.notifiedTurn.set(row.id, finishedKey);
             if (this.isActivelyViewing(row.id)) {
-              Unread.markRead(row.id, scopeId);
+              Unread.markRead(row.id, scopeId, title);
             } else {
               const turnSt: string = (row.lastTurnStatus === undefined || row.lastTurnStatus === null)
                 ? ''
@@ -315,7 +315,7 @@ export struct ShellPage {
             if (this.notifiedTurn.get(id) !== turnKey) {
               this.notifiedTurn.set(id, turnKey);
               if (this.isActivelyViewing(id)) {
-                Unread.markRead(id, scopeId);
+                Unread.markRead(id, scopeId, title);
               } else {
                 void this.markOutcome(id);
                 Unread.markUnread(id, scopeId);

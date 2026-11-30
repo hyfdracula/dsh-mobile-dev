@@ -227,6 +227,7 @@ export class Pairing {
     onStage?: (stage: number, detail: string) => void): Promise<PairClaim> {
     const tried: string[] = [];
     let last: string = '';
+    let tunnelHint: string = '';
     for (let i = 0; i < bases.length; i++) {
       const one = Pairing.normalizeBase(bases[i]);
       if (one === '' || tried.indexOf(one) >= 0) {
@@ -243,19 +244,30 @@ export class Pairing {
         }
         return res;
       } catch (e) {
-        const msg = (e as Error).message;
+        const msg = (e as Error).message ?? '';
         if (e instanceof PairError) {
           // 对面答了：说明路是通的，把这个答复原样交给界面，别去撞下一个地址
           console.info('DSH_PAIR reject ' + one + ' status=' + e.status);
           throw new PairError(e.status, e.message);
         }
         last = msg;
+        if (one.toLowerCase().startsWith('https://') &&
+          (msg.indexOf('隧道') >= 0 || msg.indexOf('HTTP 5') >= 0)) {
+          tunnelHint = msg;
+        }
         console.info('DSH_PAIR unreachable ' + one + ' :: ' + msg);
       }
     }
+    if (tunnelHint !== '') {
+      throw new Error(
+        '暂时连不上电脑（已尝试 ' + String(tried.length) + ' 条通道）：' + tunnelHint +
+          '。若在局域网内，请确认手机与电脑连接同一 Wi-Fi 且未被路由器隔离。'
+      );
+    }
+    const reasonSuffix: string = last !== '' ? ('（' + last + '）') : '';
     throw new Error(
-      '暂时连不上电脑（已自动尝试 ' + tried.length + ' 条通道）。' +
-        '请确认电脑上的 DSH 正在运行，网络畅通后点击下方「重新连接」即可。'
+      '暂时连不上电脑（已尝试 ' + String(tried.length) + ' 条通道）' + reasonSuffix + '。' +
+        '请确认电脑上的 DSH 正在运行且手机与电脑网络互通后，点击下方「重新连接」。'
     );
   }
 

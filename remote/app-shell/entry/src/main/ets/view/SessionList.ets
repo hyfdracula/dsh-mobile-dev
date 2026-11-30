@@ -1296,7 +1296,7 @@ export struct SessionList {
                           onLongSelect: () => { this.enterSelect(m.row.id); },
                           onTap: () => {
                             Haptics.tap();
-                            Unread.markRead(m.row.id);
+                            Unread.markRead(m.row.id, undefined, m.row.title);
                             const p: ChatParam = { id: m.row.id, title: m.row.title };
                             this.stack.pushPathByName('chat', p);
                           },
@@ -1386,7 +1386,7 @@ export struct SessionList {
 
       // 顶部同色渐隐：在 HDS 浮动顶栏正下方承接滚动列表（F02）
       Row() {
-        TopFade({ fadeHeight: this.topInset + 68 })
+        TopFade()
       }
       .width('100%')
       .position({ x: 0, y: 0 })

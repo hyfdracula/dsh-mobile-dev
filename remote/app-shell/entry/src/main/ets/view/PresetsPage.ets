@@ -529,7 +529,7 @@ export struct PresetsPage {
         .edgeEffect(EdgeEffect.Spring)
         .align(Alignment.Top)
 
-        TopFade({ fadeHeight: this.topInset + 68 })
+        TopFade()
       }
       .width('100%')
       .height('100%')

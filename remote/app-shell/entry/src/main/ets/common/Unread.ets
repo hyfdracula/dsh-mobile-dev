@@ -147,6 +147,11 @@ export class Unread {
     return Unread.countForScope();
   }
 
+  static totalCount(): number {
+    Unread.ensure();
+    return Unread.set === null ? 0 : Unread.set.size;
+  }
+
   static ids(): string[] {
     Unread.ensure();
     const out: string[] = [];
@@ -189,26 +194,28 @@ export class Unread {
   }
 
   /** 点开或已读指定会话：移除当前主机及遗留未读并撤回对应通知、同步角标。 */
-  static markRead(id: string, scopeKey?: string): void {
+  static markRead(id: string, scopeKey?: string, titleHint: string = ''): void {
     if (id === '') {
       return;
     }
     Unread.ensure();
-    void Notifier.cancelSession(id);
-    if (Unread.set === null) {
-      return;
-    }
-    const k: string = Unread.keyFor(id, scopeKey);
     let dirty: boolean = false;
-    if (Unread.set.has(k)) {
-      Unread.set.delete(k);
-      dirty = true;
+    if (Unread.set !== null) {
+      const k: string = Unread.keyFor(id, scopeKey);
+      if (Unread.set.has(k)) {
+        Unread.set.delete(k);
+        dirty = true;
+      }
+      if (k !== id && Unread.set.has(id)) {
+        Unread.set.delete(id);
+        dirty = true;
+      }
     }
-    if (k !== id && Unread.set.has(id)) {
-      Unread.set.delete(id);
-      dirty = true;
-    }
+    const remainingTotal: number = Unread.set === null ? 0 : Unread.set.size;
+    void Notifier.cancelSession(id, titleHint, remainingTotal);
     if (!dirty) {
+      // 后台 Push Kit 推送到达时应用可能未运行，未读集合里未必有该会话，但桌面角标已被 Push +1，需主动校准
+      void Notifier.syncBadge(remainingTotal);
       return;
     }
     Unread.persistAndSync();
