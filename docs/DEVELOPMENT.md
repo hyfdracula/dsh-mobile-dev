@@ -14,7 +14,7 @@
 **Agent Mobile（应用展示名：Agent远程控制台，包名：`com.agent.mobile`）** 是一套原生 HarmonyOS 6 移动端远程控制中心与桌面端多智能体统一网关系统。它让开发者离开电脑桌后，依然可以在手机上以 120fps 原生体验随时查看、操控、审批并接力电脑上正在运行的各类 AI 编程智能体：
 
 - **原生宿主引擎**：DeepSeek Harness（DSH，含长期目标 Goal、计划模式 Plan、AgentTeams 多智能体协作、排队/插队发件箱、预设与权限档位）。
-- **四大内置外部引擎**：Antigravity、Codex、Claude Code、OpenCode（支持桌面端与手机端历史会话双向同步、流式思考与工具轨迹、任务步骤清单、上下文窗口分类统计、全生命周期会话管理及配套 Hook 远程高危审批）。
+- **五大内置外部引擎**：Antigravity、Codex、Claude Code、OpenCode、OpenClaw（支持桌面端与手机端历史会话双向同步、流式思考与工具轨迹、任务步骤清单、上下文窗口分类统计、全生命周期会话管理及配套 Hook 远程高危审批）。
 - **任意自定义 ACP 引擎**：支持通过标准 Agent Client Protocol（JSON-RPC 2.0 over stdio）热插拔挂载 Gemini CLI、Qwen Code、Goose、Kimi CLI 等任意命令行智能体。
 
 ### 1.2 核心设计原则
@@ -40,7 +40,7 @@
 |  - Cordis plugin inside DeepSeek Harness desktop runtime          |
 |  - sessionRoutes (DSH native Zstd transcript + live projections)  |
 |  - backendRoutes + BackendRegistry (Antigravity / Codex / Claude /|
-|    OpenCode / Custom ACP)                                         |
+|    OpenCode / OpenClaw / Custom ACP)                              |
 |  - BridgeBus (127.0.0.1 loopback + bridge-secret.key auth)        |
 |  - NotifyMonitor ---> Cloudflare Worker Push Relay (HMS Push Kit) |
 +---------------------------------+---------------------------------+
@@ -69,10 +69,11 @@
 | `codex` | `thread/list`（含已归档）+ `thread/read` + rollout token 统计 | 优先池化复用 `codex --enable codex_hooks app-server --listen ws://127.0.0.1:0 --ws-auth capability-token`（`/healthz` 探活，回退 `stdio`） | `~/.codex/hooks.json` 无损合并（实时事件 + 手机远程审批） |
 | `claude` | 扫描 `~/.claude/projects/**/*.jsonl`（按 `mtime:size` 缓存摘要）+ `externalSessionMeta` | `claude -p --output-format stream-json --verbose --include-partial-messages --resume <id>` | `~/.claude/settings.json` 无损合并 `hooks`（桌面终端同步 + 远程审批） |
 | `opencode` | 优先调 `opencode serve` REST `/session`，回退 CLI/ACP | 按需拉起复用 `opencode serve --port 0 --hostname 127.0.0.1 --pure`（Basic 随机密码 + 15 分钟空闲回收，回退 ACP） | `~/.config/opencode/plugins/agent-mobile-bridge.js`（兼容 v1/v2 插件签名） |
+| `openclaw` | JSON5 解析 `~/.openclaw/openclaw.json` 并按 `mtime:size` 缓存直读 `~/.openclaw/agents/<agentId>/sessions/sessions.json` 与 `*.jsonl` 转录 + `openclaw gateway call sessions.list --json` | 优先通过官方 `openclaw acp`（ACP v1 over stdio，复用本机已鉴权 OpenClaw Gateway，零额外设备配对）流式对话；对已有跨渠道会话与重命名/切模型/删除/中止自动结合 `openclaw gateway call` CLI 兜底 | 无需外部 Hook（直连本机 OpenClaw Gateway `127.0.0.1:18789`） |
 | 自定义 ACP | ACP `session/list` + `session/load` 串行队列 | `custom-acp-backend.ts` 通用 JSON-RPC 2.0 over stdio | 视具体 CLI 而定 |
 
 ### 2.3 跨引擎统一队列、大附件投递与草稿持久化
-- **外部引擎统一待发送队列**：`gateway/src/routes/backends.ts` 为全部外部引擎（Antigravity / Codex / Claude / OpenCode / 自定义 ACP）维护会话级 `externalQueues`（支持运行中 `queue` 排队 / `steer` 插队、幂等去重、重排、编辑、撤回、立即插发，并在回合 `done` 与 `900ms` 巡检时自动续发），与 DSH 队列协议及手机端 `PendingBoard` 完全对齐。
+- **外部引擎统一待发送队列**：`gateway/src/routes/backends.ts` 为全部外部引擎（Antigravity / Codex / Claude / OpenCode / OpenClaw / 自定义 ACP）维护会话级 `externalQueues`（支持运行中 `queue` 排队 / `steer` 插队、幂等去重、重排、编辑、撤回、立即插发，并在回合 `done` 与 `900ms` 巡检时自动续发），与 DSH 队列协议及手机端 `PendingBoard` 完全对齐。
 - **36 MiB 附件投递通道**：外部引擎 `/messages`、`/send`、`/outbox` 与公网 E2EE `/api/e2ee` 统一采用 `36 MiB`（`MAX_UPLOAD_BYTES` / `MAX_RPC_BODY_BYTES`）请求体上限，支持携带多张高分辨率图片与文字直接投递或排队。
 - **按会话持久化附件草稿**：客户端 `Drafts.ets` 除纯文本草稿外，还通过内存即时缓存 + `filesDir/draft_att/` 会话 JSON 文件（LRU 保留最近 12 个会话，单会话上限 22 MiB）持久化未发送的图片与文件附件，跨所有引擎退出重进聊天页均不丢失。
 
@@ -94,10 +95,10 @@
    - 零背景模糊，退回高对比度实色表面 `Tokens.surface` / `Tokens.surface2` + `1px` `Tokens.line` 清晰边框。
 
 ### 3.3 页面与组件版式准则
-- **设置与二级管理页**：统一采用**独立单条圆角卡片**（圆角 `Tokens.rRow = 16vp`、行间距 `space: 9vp`、`Mat.rowShadow`、**严禁组内画 `Divider` 分割线**）。行首图标统一使用 `CardIcon`（`24x24vp` 槽位、`22vp` 实心纯品牌蓝字形、无彩色底块、距卡左内边距 `16vp` 对齐）。
+- **设置与二级管理页**：统一采用**独立单条圆角卡片**（圆角 `Tokens.rRow = 16vp`、行间距 `space: 9vp`、`Mat.rowShadow`、**严禁组内画 `Divider` 分割线**）。设置根页与所有管理子页行首图标统一使用基于 HarmonyOS 原生 `SymbolGlyph` 的 `CardIcon`（`24x24vp` 槽位、`22vp` 实心纯品牌蓝字形、无彩色底块、距卡左内边距 `16vp` 对齐）；所有子页（预设与权限、插件管理、自动化任务、电脑完整控制台、存储空间、智能体引擎、反馈工单及扩展视图）的整页加载态、后台刷新态、空态徽章及顶栏刷新钮统一收口至 `Widgets.ets` 的 `PageLoadingState`（54vp 柔光圆环 + 28vp `LoadingProgress`）、`InlineLoadingPill`、`EmptyState(useSymbol: true)` 与 `Chrome.ets` 的 `arrow_clockwise` 原生矢量图标（含 `rightBusy` 统一加载反馈）。
 - **选择器交互**：多选一配置项（深浅模式、交互动效、字号、连接策略等）一律使用锚点悬浮下拉卡 `PopupPicker`，不再使用横向分段滑块。
 - **路由层级**：普通二级/三级页面一律接入原生 `Navigation` + `HdsNavDestination` 右推路由；仅「隐私政策 / 用户协议 / 开源许可」与「外网访问配置向导」保留为底部悬浮阅读卡。
-- **对话流气泡**：短用户消息按内容自适应短气泡，长消息自动换行；气泡正文保持纯净中性色（不把普通正文染成蓝色）；AI 流光 `AiFlowGlow`（5 套同色系水波纹变体按轮次轮换）**仅挂载在底部输入框上**，思考气泡 `TypingBubble` 不叠加流光；宽屏/折叠屏对话流与输入区统一居中限宽 `760vp`。
+- **对话流气泡与原地长文展开输入**：短用户消息按内容自适应短气泡，长消息自动换行；气泡正文保持纯净中性色（不把普通正文染成蓝色）；AI 流光 `AiFlowGlow`（5 套同色系水波纹变体按轮次轮换）**仅挂载在底部输入框上**，思考气泡 `TypingBubble` 不叠加流光；宽屏/折叠屏对话流与输入区统一居中限宽 `760vp`；聊天输入框点击展开时在原地平滑撑开为液态玻璃长文编辑卡（保留同一 `TextArea` 实例、键盘焦点、附件与发送工具栏），不切全屏也不隐藏顶栏。
 
 ---
 
@@ -105,8 +106,9 @@
 
 应用提供「灵动 `vivid`（默认）」与「经典 `classic`」双档实时切换，所有动画参数必须从 `Motion.ets` 取用，禁止在业务组件手写散乱曲线：
 
-1. **全站统一欠阻尼物理弹簧**：
+1. **全站统一欠阻尼物理弹簧与主力平滑贝塞尔曲线**：
    - 核心空间弹性曲线统一为 `Motion.unifiedElastic = curves.springMotion(0.44, 0.82)`（容器形变与短交互使用利落短弹簧 `Motion.springPhysics = curves.springMotion(0.34, 0.88)`，轻快弹层使用 `Motion.springSnappy = curves.springMotion(0.24, 0.84)`）。
+   - 对于需要利落收起、严禁末尾回弹的展开/折叠高度动画（如 `TrajectoryCard` 思考过程卡片折叠与 `ChatPage` 原地长文展开输入框切换），统一采用全站高频主力三次贝塞尔曲线 `Motion.std = curves.cubicBezierCurve(0.2, 0.72, 0.32, 1)`（`Motion.move = 220ms` / `Motion.emph = 280ms`）。
 2. **顶栏横扫与卡片按空间距离绽放（灵动档）**：
    - 顶栏控件不缩放，按右向左阶梯延迟横扫滑入（`HEADER_DELAY_*` + `unifiedElastic`）。
    - 页内卡片通过 `BloomWaveTracker` 记录真实纵向中心坐标，按每 `vp` 距离动态换算错峰起播延时，执行**纯中心等比绽放**（`scale: 0.04 -> 1.0`，不叠加纵向位移），卡片内 `CardIcon` 滞后 `64ms` 放大显形并错拍 `24ms` 完成 `+180° -> 0°` 欠阻尼旋正回弹。
@@ -119,7 +121,7 @@
 
 ## 5. 血泪避坑录（必读）
 
-### 5.1 HarmonyOS 6 / ArkTS 十七大深坑
+### 5.1 HarmonyOS 6 / ArkTS 十八大深坑
 
 1. **`systemMaterial(ImmersiveMaterial)` 作用域白名单坑**
    - **现象**：在普通 `Column` / `Stack` / 自定义浮层上调用 `.systemMaterial(...)` 完全无模糊、变成透明底或死黑块。
@@ -196,7 +198,11 @@
     - **现象**：收到华为 Push Kit 后台推送后，用户不点击通知横幅而是手动点桌面图标进入应用再点进对应聊天页，手机顶部状态栏的通知图标及角标仍残留未移除。
     - **根因与解法**：Push Kit（`push-type: 0`）代发的远程通知在 HarmonyOS 通知服务（ANS）中常带有非空 `label`（或系统映射 ID），仅调用单参 `notificationManager.cancel(id)` 按空标签匹配会静默失败（`1600007`）；同时后台推送到达时应用未运行，桌面角标已被 Push Kit `badge.addNum: 1` 累加但本地 `Unread.set` 尚未记入该会话。解法是在 `Notifier.cancelSession(sessionId, titleHint, remainingUnread)` 中先尝试本地空标签撤回，再调用 `notificationManager.getActiveNotifications()` 扫描全部存量通知，结合 `id === noteId(sessionId)`、HarmonyOS API 24+ `getNotificationParameters(id, label)` 解析 `wantParameters.sessionId`、`extraInfo` 与标题片段匹配后以真实 `(id, label)` 双参重载精准撤回；当 `remainingUnread === 0` 且无其他已知会话通知残留时自动执行 `notificationManager.cancelAll()` 兜底清扫；同时 `Unread.markRead` 即使在 `!dirty` 路径也强制调用 `Notifier.syncBadge(remainingTotal)` 将桌面角标归零，所有进入/活跃浏览聊天页入口均传入 `titleHint`。
 
-### 5.2 Windows 电脑端网关与多引擎十四大深坑
+18. **聊天输入框展开编辑切全屏丢键盘焦点、标题栏闪跳与列表跳变坑**
+    - **现象**：旧版 `BigEditorOverlay` 展开长文输入时用全屏实色遮罩覆盖页面并切换 `.hideTitleBar(this.bigEditOn)`，导致键盘焦点丢失/闪降、光标与输入法组合态中断、附件与排队/插队按钮消失、顶栏跳动；若直接撑高输入框并让 `onAreaChange` 更新 `inputH`/`bottomStackH`，又会触发聊天列表 `listBottomSpacerHeight()` 跳变。
+    - **根因与解法**：`ChatPage` 采用**原地液态玻璃展开（`composerExpanded`）**，全程保持同一个 `TextArea` 实例不卸载，仅经 `Motion.std` 贝塞尔动画平滑调整 `constraintSize`（按 `pageH - kbH - topInset` 动态避让顶栏与键盘）并叠放暗化遮罩、顶部拖拽条/字数行数统计/清空/收起头栏；展开态自动切换 `EnterKeyType.NEW_LINE` 防止误触「回车发送」，`onAreaChange` 在 `composerExpanded === true` 时冻结 `inputH`/`bottomStackH` 确保列表零跳变，且 `.hideTitleBar` 不再绑定编辑态；待发送队列编辑保留 `BigEditorOverlay.ets` 但重写为同款悬浮液态玻璃卡并自动聚焦 `TextArea`。
+
+### 5.2 Windows 电脑端网关与多引擎十五大深坑
 
 1. **Windows CLI 子进程派生与进程树清理坑**
    - Windows 下 npm 全局命令多为 `.cmd` / `.ps1` 批处理包装，直接 `child_process.spawn('claude', ...)` 会报 `ENOENT` 或 `EINVAL`；所有外部 CLI 必须经 `gateway/src/backends/process-util.ts` 的 `resolveCliCommand` 解析真实入口并经 `spawnCli` 启动，中断或超时回收必须调用 `killProcessTree`（`taskkill /T /F`）清理整棵子进程树。
@@ -256,6 +262,12 @@
     - **根因与解法**：
       - 此前 `routes/backends.ts` 的 `/messages` 与 SSE 载荷固定返回 `lastTurn: null`，且客户端 `ShellPage.markOutcome` 仅判断 `r.lastTurn === undefined` 而未兜底 `null`，导致 `null !== 'completed'` 被直接落入 `Marks.set(id, 'interrupted')`。现由 `AgentBackend.getLastTurnStatus?(rawId)` 与 `AntigravityBackend` 精确返回 `completed` / `interrupted`（仅显式 `abort()`）/ `error`，且客户端 `ShellPage.ets` 严格兜底 `null` / `undefined` / 空串；
       - 此前 `probeAntigravityDiskActivity` 返回内存旧 `cached.preview` 时未校验 `trMtime <= cached.mtimeMs`，且 `listSessions` 命中 `disk.preview` 后直接 `continue` 跳过了增量 `readAntigravityTranscript`，同时 `/api/sessions/previews` 跳过外部会话、客户端 `SessionList.ets` 又用 `!this.previewTextMap.has(r.id)` 禁止覆写已有缓存；现已四处同步根治：按 `mtimeMs` 判新鲜、所有置顶与前 12 条活跃会话走增量转录刷新、`/api/sessions/previews` 支持 `antigravity:*` 增量摘要，客户端收到更新的 `r.preview` 实时覆写并落盘。
+
+15. **OpenClaw 本地接入协议选择与 JSON5 / 多冒号会话键坑**
+    - **现象**：直接用裸 WebSocket 客户端连接 OpenClaw Gateway（`ws://127.0.0.1:18789`）需要完整实现 V3/V4 Ed25519 设备签名并触发人工 `openclaw devices approve` 审批；此外 `~/.openclaw/openclaw.json` 使用 JSON5 语法（带 `//` 注释、尾随逗号、无引号键名），标准 `JSON.parse` 直接报错；且 OpenClaw 会话键形如 `agent:main:main` 含多个冒号。
+    - **根因与解法**：
+      - `openclaw-backend.ts` 优先走官方 `openclaw acp`（ACP v1 over stdio）复用宿主机已授权设备凭据实现流式对话与免配对零摩擦接入；对无法经 ACP `session/load` 绑定的已有跨渠道会话（如 Telegram / 飞书 / 主会话）及重命名、切模型、删除、中止，自动结合官方 `openclaw gateway call <method> --params ... --json` CLI 兜底并探测 `127.0.0.1:<gateway.port>` 存活状态；
+      - `openclaw-store.ts` 内置 JSON5 容错解析器读取 `~/.openclaw/openclaw.json`（支持 `OPENCLAW_STATE_DIR` 覆盖），并按 `mtimeMs:size` 缓存直读 `~/.openclaw/agents/<agentId>/sessions/sessions.json` 与 `*.jsonl` 转录，精确聚合 `toolCall`/`toolResult`、上下文窗口与累计统计；`parseSessionId('openclaw:agent:main:main')` 按首个冒号切分，无损保留含多冒号的原始会话键。
 
 ---
 

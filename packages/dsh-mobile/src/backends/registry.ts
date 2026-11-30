@@ -8,6 +8,7 @@ import { AntigravityBackend } from './antigravity-backend.ts'
 import { ClaudeBackend } from './claude-backend.ts'
 import { CodexBackend } from './codex-backend.ts'
 import { ACP_AGENT_TEMPLATES, CustomAcpBackend } from './custom-acp-backend.ts'
+import { OpenClawBackend } from './openclaw-backend.ts'
 import { OpenCodeBackend } from './opencode-backend.ts'
 import {
   BUILTIN_EXTERNAL_BACKEND_IDS,
@@ -53,10 +54,12 @@ export class BackendRegistry {
     const claude = new ClaudeBackend()
     const opencode = new OpenCodeBackend()
     const antigravity = new AntigravityBackend()
+    const openclaw = new OpenClawBackend()
     this.backends.set(codex.id, codex)
     this.backends.set(claude.id, claude)
     this.backends.set(opencode.id, opencode)
     this.backends.set(antigravity.id, antigravity)
+    this.backends.set(openclaw.id, openclaw)
 
     const initialSpecs = deps.getCustomSpecs ? deps.getCustomSpecs() : []
     for (const spec of initialSpecs) {

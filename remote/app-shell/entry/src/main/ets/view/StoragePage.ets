@@ -17,7 +17,7 @@ import { Toast } from '../common/Toast';
 import { Mat } from '../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../common/Motion';
 import { Tokens } from '../common/Tokens';
-import { EmptyState } from '../common/Widgets';
+import { EmptyState, PageLoadingState } from '../common/Widgets';
 
 const RING_WIDTH: number = 18;
 const RING_SIZE: number = 172;
@@ -436,7 +436,8 @@ export struct StoragePage {
 
       if (this.detailRows().length === 0) {
         EmptyState({
-          icon: $r('app.media.ic_set_disk'),
+          useSymbol: true,
+          symbol: $r('sys.symbol.externaldrive_fill'),
           title: '这一分类当前为空',
           hint: '没有占用本地存储空间的缓存文件'
         })
@@ -866,19 +867,10 @@ export struct StoragePage {
   build() {
     Stack({ alignContent: Alignment.Top }) {
       if (this.loading) {
-        Column({ space: 12 }) {
-          LoadingProgress()
-            .width(30)
-            .height(30)
-            .color(Tokens.accent)
-          Text('正在统计本机存储空间…')
-            .fontSize(Tokens.fsBody)
-            .fontColor(Tokens.dim2)
-        }
-        .width('100%')
-        .height('100%')
-        .justifyContent(FlexAlign.Center)
-        .alignItems(HorizontalAlign.Center)
+        PageLoadingState({
+          label: '正在统计本机存储空间…',
+          fillHeight: true
+        })
       } else {
         Scroll() {
           Column() {
@@ -945,6 +937,7 @@ export struct StoragePage {
           subPageDepth: 2,
           rightKind: 'glyph',
           rightGlyph: '\u21bb',
+          rightBusy: this.loading,
           onBack: () => {
             this.onExit();
           },

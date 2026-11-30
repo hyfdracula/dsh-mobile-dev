@@ -483,6 +483,7 @@ export struct FeedbackPage {
             popIn: true,
             subPageDepth: 2,
             rightKind: name === 'mine' ? 'glyph' : 'none',
+            rightBusy: name === 'mine' && this.busy,
             onBack: () => {
               this.back();
             },

@@ -41,6 +41,18 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.2.10',
+    date: '2026-11-30',
+    channel: 'dev',
+    summary: '内置接入 OpenClaw 引擎、重写原地液态玻璃展开编辑输入框、统一设置与控制台加载动效及原生图标，并将思考过程折叠切换为平滑贝塞尔曲线',
+    items: [
+      '新增 OpenClaw 内置引擎驱动（openclaw acp 实时流式主通道 + ~/.openclaw 本地会话与 .jsonl 转录直读 + openclaw gateway call 兜底管理）：在「Agent 引擎与控制台」中一键启停，同步跨渠道会话与上下文/Token 统计',
+      '重写聊天页输入框展开编辑体验：由生硬全屏遮罩升级为原地平滑展开的液态玻璃长文编辑卡（TextArea 不卸载、不丢键盘焦点与光标，展开态自动回车换行、支持字数行数统计/清空/下拉跟手收起，并完整保留附件、+ 菜单、排队/插队发送与 AI 流光），待发送队列编辑同步升级为悬浮玻璃卡',
+      '全站统一设置、预设与控制台的加载动画与原生图标体系：新增统一 PageLoadingState 与 InlineLoadingPill，将预设与权限、插件管理、自动化任务、电脑完整控制台、存储空间、智能体引擎与反馈工单的加载指示器、空态徽章、顶栏刷新钮及设置一级入口图标全部对齐至 HarmonyOS 原生 SymbolGlyph 视觉语言',
+      '将聊天页「思考过程 / 正在思考」折叠卡片的展开与收回高度动画切换为全站主力三次贝塞尔曲线 Motion.std（cubicBezierCurve(0.2, 0.72, 0.32, 1)，220ms），收回利落顺滑不再回弹'
+    ]
+  },
+  {
     version: 'v3.2.9',
     date: '2026-11-30',
     channel: 'dev',

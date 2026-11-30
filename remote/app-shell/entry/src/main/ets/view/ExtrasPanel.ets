@@ -45,6 +45,7 @@ export struct ExtrasPanel {
 
   @State private curMode: string = 'plugins';
   @State private reloadTick: number = 0;
+  @State private childBusy: boolean = false;
 
   aboutToAppear(): void {
     this.curMode = this.resolveValidMode(this.mode);
@@ -113,6 +114,7 @@ export struct ExtrasPanel {
       return;
     }
     Haptics.tap();
+    this.childBusy = false;
     this.curMode = next;
   }
 
@@ -219,7 +221,10 @@ export struct ExtrasPanel {
           SchedulesView({
             api: this.api,
             reloadTick: this.reloadTick,
-            topPad: this.contentTopPad()
+            topPad: this.contentTopPad(),
+            onBusyChange: (b: boolean): void => {
+              this.childBusy = b;
+            }
           })
         }
         .width('100%')
@@ -231,7 +236,10 @@ export struct ExtrasPanel {
           PluginsView({
             api: this.api,
             reloadTick: this.reloadTick,
-            topPad: this.contentTopPad()
+            topPad: this.contentTopPad(),
+            onBusyChange: (b: boolean): void => {
+              this.childBusy = b;
+            }
           })
         }
         .width('100%')
@@ -250,6 +258,7 @@ export struct ExtrasPanel {
             subPageDepth: 2,
             rightKind: 'glyph',
             rightGlyph: '\u21bb',
+            rightBusy: this.childBusy,
             onBack: () => {
               this.onExit();
             },

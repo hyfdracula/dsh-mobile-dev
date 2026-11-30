@@ -7,7 +7,7 @@ import { Mat } from '../common/Mat';
 import { Motion } from '../common/Motion';
 import { Tokens } from '../common/Tokens';
 import { ChatParam } from '../common/Types';
-import { EmptyState } from '../common/Widgets';
+import { EmptyState, InlineLoadingPill, PageLoadingState } from '../common/Widgets';
 
 /**
  * Agent 预设与权限策略页：
@@ -372,8 +372,9 @@ export struct PresetsPage {
         padTop: true,
         immersive: true,
         subPageDepth: 2,
-        rightKind: 'label',
-        rightLabel: '刷新',
+        rightKind: 'glyph',
+        rightGlyph: '\u21bb',
+        rightBusy: this.loading,
         onBack: () => {
           this.stack.pop();
         },
@@ -394,10 +395,25 @@ export struct PresetsPage {
   build() {
     HdsNavDestination() {
       Stack({ alignContent: Alignment.Top }) {
-        Scroll() {
-          Column() {
+        if (this.loading && this.presets.length === 0 && this.permPresets.length === 0) {
+          PageLoadingState({
+            label: '正在读取预设与权限…',
+            fillHeight: true
+          })
+        } else {
+          Scroll() {
             Column() {
-              if (this.err !== '') {
+              Column() {
+                if (this.loading) {
+                  Row() {
+                    InlineLoadingPill({ label: '正在刷新预设与权限…' })
+                  }
+                  .width('100%')
+                  .justifyContent(FlexAlign.Center)
+                  .margin({ bottom: 10 })
+                }
+
+                if (this.err !== '') {
                 Row() {
                   Text(this.err)
                     .fontSize(Tokens.fsFoot)
@@ -448,21 +464,6 @@ export struct PresetsPage {
                 .transition(TransitionEffect.OPACITY.animation({ duration: Motion.fade, curve: Motion.std }))
               }
 
-              if (this.loading) {
-                Column() {
-                  LoadingProgress()
-                    .width(28)
-                    .height(28)
-                    .color(Tokens.accent)
-                  Text('正在读取预设与权限…')
-                    .fontSize(Tokens.fsBody)
-                    .fontColor(Tokens.dim2)
-                    .margin({ top: 10 })
-                }
-                .width('100%')
-                .padding({ top: 72, bottom: 48 })
-                .alignItems(HorizontalAlign.Center)
-              } else {
                 Text('Agent 预设')
                   .fontSize(Tokens.fsCaption)
                   .fontColor(Tokens.dim2)
@@ -472,7 +473,8 @@ export struct PresetsPage {
 
                 if (this.presets.length === 0) {
                   EmptyState({
-                    icon: $r('app.media.ic_gear'),
+                    useSymbol: true,
+                    symbol: $r('sys.symbol.slider_vertical_3'),
                     title: '暂无可用 Agent 预设',
                     hint: '当前电脑端宿主未提供预设目录',
                     action: '重新加载',
@@ -495,7 +497,8 @@ export struct PresetsPage {
 
                 if (this.permPresets.length === 0) {
                   EmptyState({
-                    icon: $r('app.media.ic_pc'),
+                    useSymbol: true,
+                    symbol: $r('sys.symbol.lock_shield_fill'),
                     title: '暂无可用权限策略',
                     hint: '当前电脑端宿主未提供权限目录',
                     action: '重新加载',
@@ -509,25 +512,25 @@ export struct PresetsPage {
                   }, (p: PermRow) => 'q-' + p.value + '-' + (p.value === this.currentPerm ? '1' : '0'))
                 }
               }
+              .width('100%')
+              .constraintSize({ maxWidth: 520 })
+              .alignItems(HorizontalAlign.Start)
             }
             .width('100%')
-            .constraintSize({ maxWidth: 520 })
-            .alignItems(HorizontalAlign.Start)
+            .padding({
+              left: 16,
+              right: 16,
+              top: this.topInset + 64,
+              bottom: this.bottomInset + 40
+            })
+            .alignItems(HorizontalAlign.Center)
           }
           .width('100%')
-          .padding({
-            left: 16,
-            right: 16,
-            top: this.topInset + 64,
-            bottom: this.bottomInset + 40
-          })
-          .alignItems(HorizontalAlign.Center)
+          .height('100%')
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
+          .align(Alignment.Top)
         }
-        .width('100%')
-        .height('100%')
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
-        .align(Alignment.Top)
       }
       .width('100%')
       .height('100%')

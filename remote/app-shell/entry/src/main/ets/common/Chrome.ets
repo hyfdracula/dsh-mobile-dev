@@ -23,6 +23,8 @@ export struct GlassIconButton {
   btnSize: number = 46;
   /** 仅当所在容器为 HdsNavigation / HdsNavDestination 的 titleBar 时传 true 以启用系统沉浸光感 */
   @Prop immersive: boolean = false;
+  /** 按钮关联异步加载时自动切换为统一品牌蓝 LoadingProgress */
+  @Prop busy: boolean = false;
   onTap: () => void = () => {};
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = true;
@@ -33,7 +35,17 @@ export struct GlassIconButton {
 
   build() {
     Stack() {
-      if (this.glyph !== '') {
+      if (this.busy) {
+        LoadingProgress()
+          .width(18)
+          .height(18)
+          .color(Tokens.accent)
+      } else if (this.glyph === '\u21bb') {
+        SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+          .fontSize(19)
+          .fontWeight(FontWeight.Medium)
+          .fontColor([Tokens.fg])
+      } else if (this.glyph !== '') {
         Text(this.glyph)
           .fontSize(20)
           .fontColor(Tokens.fg)
@@ -95,6 +107,7 @@ export struct PageHeader {
   rightGlyph: string = '\u21bb';
   rightIcon: Resource = $r('app.media.ic_scan');
   @Prop rightLabel: string = '';
+  @Prop rightBusy: boolean = false;
   /** 第二个右侧圆钮（聊天页的「任务」与「更多」） */
   hasRight2: boolean = false;
   rightIcon2: Resource = $r('app.media.ic_group');
@@ -189,8 +202,11 @@ export struct PageHeader {
           glyph: this.rightGlyph,
           label: '刷新',
           immersive: this.immersive,
+          busy: this.rightBusy,
           onTap: () => {
-            this.onRight();
+            if (!this.rightBusy) {
+              this.onRight();
+            }
           }
         })
         .animation(null)
@@ -203,8 +219,11 @@ export struct PageHeader {
           icon: this.rightIcon,
           label: '更多',
           immersive: this.immersive,
+          busy: this.rightBusy,
           onTap: () => {
-            this.onRight();
+            if (!this.rightBusy) {
+              this.onRight();
+            }
           }
         })
         .animation(null)

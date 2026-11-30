@@ -216,6 +216,9 @@ export function backendLabelOf(id: string): string {
   if (id === 'antigravity') {
     return 'Antigravity';
   }
+  if (id === 'openclaw') {
+    return 'OpenClaw';
+  }
   if (id === 'gemini') {
     return 'Gemini CLI';
   }
@@ -257,7 +260,11 @@ export function defaultBackendCapabilities(backend: string): BackendCapabilities
     };
   }
   const isBuiltinExt: boolean =
-    backend === 'codex' || backend === 'claude' || backend === 'opencode' || backend === 'antigravity';
+    backend === 'codex' ||
+    backend === 'claude' ||
+    backend === 'opencode' ||
+    backend === 'antigravity' ||
+    backend === 'openclaw';
   return {
     listExistingSessions: true,
     historyReplay: true,

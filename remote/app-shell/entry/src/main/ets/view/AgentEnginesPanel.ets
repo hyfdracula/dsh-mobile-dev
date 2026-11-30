@@ -12,7 +12,7 @@ import { Mat } from '../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../common/Motion';
 import { Toast } from '../common/Toast';
 import { Tokens } from '../common/Tokens';
-import { HintLabel } from '../common/Widgets';
+import { HintLabel, PageLoadingState } from '../common/Widgets';
 
 const DEFAULT_ACP_TEMPLATES: AcpAgentTemplate[] = [
   {
@@ -159,6 +159,9 @@ struct EngineRowCard {
     }
     if (this.vm.id === 'opencode') {
       return $r('sys.symbol.slider_vertical_3');
+    }
+    if (this.vm.id === 'openclaw') {
+      return $r('sys.symbol.paperplane_fill');
     }
     if (this.vm.kind === 'custom_acp') {
       return $r('sys.symbol.plus_square_on_square_fill');
@@ -881,21 +884,30 @@ export struct AgentEnginesPanel {
         .layoutWeight(1)
         .alignItems(VerticalAlign.Center)
 
-        Text(this.backendsLoading ? '检测中…' : '刷新检测')
-          .fontSize(Tokens.fsCaption)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accent)
-          .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accentSoft)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-          .onClick(() => {
-            if (this.backendsLoading) {
-              return;
-            }
-            Haptics.tap();
-            void this.loadBackends(true);
-          })
+        Row({ space: 5 }) {
+          if (this.backendsLoading) {
+            LoadingProgress()
+              .width(13)
+              .height(13)
+              .color(Tokens.accent)
+          }
+          Text(this.backendsLoading ? '检测中…' : '刷新检测')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accent)
+        }
+        .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Tokens.accentSoft)
+        .alignItems(VerticalAlign.Center)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+        .onClick(() => {
+          if (this.backendsLoading) {
+            return;
+          }
+          Haptics.tap();
+          void this.loadBackends(true);
+        })
       }
       .width('100%')
       .padding({ left: 6, right: 4, top: 6, bottom: 8 })
@@ -950,11 +962,21 @@ export struct AgentEnginesPanel {
           }, (vm: EngineRowVm) => vm.id)
         }
         .width('100%')
+      } else if (this.backendsLoading) {
+        Column() {
+          PageLoadingState({
+            label: '正在检测电脑端智能体引擎…',
+            fillHeight: false
+          })
+        }
+        .width('100%')
+        .backgroundColor(Mat.cardBg(this.hdsOn))
+        .border(Mat.cardBorder(this.hdsOn))
+        .shadow(Mat.rowShadow(this.hdsOn))
+        .borderRadius(Tokens.rRow)
       } else {
         Column() {
-          Text(this.backendsLoading
-            ? '正在检测电脑端已安装的智能体引擎…'
-            : (this.backendsHint !== '' ? this.backendsHint : '暂未获取到电脑端引擎列表，请点右上角「刷新检测」。'))
+          Text(this.backendsHint !== '' ? this.backendsHint : '暂未获取到电脑端引擎列表，请点右上角「刷新检测」。')
             .fontSize(Tokens.fsFoot)
             .fontColor(Tokens.dim)
             .lineHeight(19)

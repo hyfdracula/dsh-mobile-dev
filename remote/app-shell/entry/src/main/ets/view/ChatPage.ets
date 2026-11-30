@@ -226,6 +226,9 @@ export struct ChatPage {
   @State private renaming: boolean = false;
   @State private searchOn: boolean = false;
   @State private bigEditOn: boolean = false;
+  @State private composerExpanded: boolean = false;
+  @State private expandDragY: number = 0;
+  @State private expandIconTrigger: number = 0;
   @State private queueEditId: string = '';
   @State private editBuf: string = '';
   @State private attachOn: boolean = false;
@@ -1728,6 +1731,9 @@ export struct ChatPage {
   private async send(steerNow: boolean = false): Promise<void> {
     const text: string = this.draft.trim();
     if ((text === '' && !this.hasPend()) || this.sending) return;
+    if (this.composerExpanded) {
+      this.setComposerExpanded(false);
+    }
     this.attachOn = false;
     this.slashOpened = false;
     const runningNow: boolean = this.running;
@@ -2043,6 +2049,70 @@ export struct ChatPage {
   /** 列表底部真实占位高度：固定采用静息底部安全边距与折叠态停靠高度，展开/收起抽屉与键盘开合全程零重排跳变 */
   private listBottomSpacerHeight(): number {
     return this.restingDockHeight() + this.padForKb(0) + 6;
+  }
+
+  /** 原地展开编辑态的自适应 TextArea 高度：自动避让顶栏、键盘、待发图片与快捷指令面板 */
+  private expandedTextAreaHeight(): number {
+    const vh: number = this.pageH > 260 ? this.pageH : 780;
+    const kbGap: number = this.kbH > 0 ? this.kbH : 0;
+    const topReserve: number = this.topInset + 72;
+    const bottomReserve: number = this.padForKb(0) + kbGap + 14;
+    const extraH: number = (this.pendImgs.length > 0 ? 74 : 0) + (this.attachOn ? 186 : 0);
+    const chromeH: number = 50 + 48 + 14 + extraH;
+    const maxAvail: number = Math.max(128, vh - topReserve - bottomReserve - chromeH);
+    if (kbGap > 0) {
+      return Math.min(maxAvail, 360);
+    }
+    return Math.min(maxAvail, Math.max(240, Math.round(vh * 0.54)));
+  }
+
+  private draftStatsText(): string {
+    if (this.draft.length === 0) {
+      return '回车换行';
+    }
+    const lines: number = this.draft.split('\n').length;
+    return String(this.draft.length) + ' 字 · ' + String(lines) + ' 行';
+  }
+
+  private setComposerExpanded(next: boolean): void {
+    if (this.composerExpanded === next && this.expandDragY === 0) {
+      return;
+    }
+    if (next) {
+      Haptics.tap();
+    } else {
+      Haptics.soft();
+    }
+    this.expandIconTrigger += 1;
+    try {
+      this.getUIContext().animateTo({ duration: Motion.emph, curve: Motion.std }, () => {
+        this.composerExpanded = next;
+        this.expandDragY = 0;
+      });
+    } catch (_e) {
+      this.composerExpanded = next;
+      this.expandDragY = 0;
+    }
+  }
+
+  private clearDraftFromExpanded(): void {
+    if (this.draft === '') {
+      return;
+    }
+    if (this.draft.length > 40) {
+      Haptics.warn();
+      AppCtx.confirm('清空当前输入', '已输入 ' + String(this.draft.length) + ' 字，确定要清空吗？', '清空', () => {
+        this.draft = '';
+        this.pendingKey = '';
+        Drafts.set(this.param.id, '');
+        Toast.ok('已清空');
+      }, true);
+      return;
+    }
+    Haptics.soft();
+    this.draft = '';
+    this.pendingKey = '';
+    Drafts.set(this.param.id, '');
   }
 
   private ctxUsed(): number {
@@ -2662,6 +2732,17 @@ export struct ChatPage {
         })
         .hitTestBehavior(HitTestMode.Transparent)
 
+        if (this.composerExpanded) {
+          Row()
+            .width('100%')
+            .height('100%')
+            .backgroundColor(this.themeDark ? '#78000000' : '#3A000000')
+            .transition(TransitionEffect.OPACITY.animation({ duration: Motion.move, curve: Motion.std }))
+            .onClick(() => {
+              this.setComposerExpanded(false);
+            })
+        }
+
         // 底部输入总成（L4 居中限宽 760vp，各层级按 kbSlot0..3 依次排排队物理耦合）
         Stack({ alignContent: Alignment.Bottom }) {
           Row()
@@ -2684,106 +2765,202 @@ export struct ChatPage {
 
           Column() {
             Column() {
-              Column() {
-                if (this.err !== '') {
-                  Text(this.err)
-                    .fontSize(Tokens.fsFoot)
-                    .fontColor(Tokens.err)
-                    .maxLines(2)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .width('100%')
-                    .padding({ left: 4, bottom: 6 })
-                }
+              if (!this.composerExpanded) {
+                Column() {
+                  if (this.err !== '') {
+                    Text(this.err)
+                      .fontSize(Tokens.fsFoot)
+                      .fontColor(Tokens.err)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+                      .padding({ left: 4, bottom: 6 })
+                  }
 
-                if (this.asks.length > 0) {
-                  Column({ space: 6 }) {
-                    ForEach(this.asks, (a: PendingAsk) => {
-                      AskQuestionCard({
-                        ask: a,
-                        onSubmit: (callId: string, answers: AskAnswer[]): void => {
-                          void this.submitAskAnswers(callId, answers);
+                  if (this.asks.length > 0) {
+                    Column({ space: 6 }) {
+                      ForEach(this.asks, (a: PendingAsk) => {
+                        AskQuestionCard({
+                          ask: a,
+                          onSubmit: (callId: string, answers: AskAnswer[]): void => {
+                            void this.submitAskAnswers(callId, answers);
+                          }
+                        })
+                      }, (a: PendingAsk) => a.callId + '_' + String(a.questions.length))
+                    }
+                    .width('100%')
+                    .margin({ bottom: 8 })
+                  }
+
+                  if (this.rescue.length > 0) {
+                    OutboxRescueCard({
+                      count: this.rescue.length,
+                      firstText: this.rescue[0].text,
+                      busy: this.rescueBusy,
+                      onResend: (): void => { void this.resendRescue(); },
+                      onDismiss: (): void => { this.dismissRescue(); }
+                    })
+                  }
+
+                  if (this.pendFiles.length + this.queueItems.length > 0) {
+                    PendingBoard({
+                      rows: buildPendRows(this.pendFiles, this.queueItems),
+                      cardH: this.pendCardHeight(),
+                      onFire: (r: PendRow): void => { this.fireRow(r); },
+                      onEdit: (r: PendRow): void => {
+                        const q: QueuedItem | null = this.queueById(r.id);
+                        if (q !== null) this.doQueueEdit(q);
+                      },
+                      onRemove: (r: PendRow): void => { this.dropRow(r); },
+                      onMove: (from: number, to: number): void => { this.pendMove(from, to); },
+                      onHeight: (h: number): void => {
+                        if (Math.abs(h - this.pendH) > 1) {
+                          this.pendH = h;
+                        }
+                      }
+                    })
+                  }
+                }
+                .width('100%')
+                .translate({ y: -this.kbSlot3 })
+
+                Column() {
+                  if (this.tasks.length > 0 && !this.attachOn) {
+                    TaskStepsCard({
+                      tasks: this.tasks,
+                      running: this.running,
+                      onDismiss: (): void => { this.dismissTasksNow(); }
+                    })
+                  }
+                }
+                .width('100%')
+                .translate({ y: -this.kbSlot2 })
+
+                Column() {
+                  if (this.planActive) {
+                    PlanModeBanner({
+                      busy: this.planBusy,
+                      onClose: (): void => { void this.togglePlanMode(false); }
+                    })
+                  }
+
+                  if (this.cmdBusyText !== '' && !this.attachOn) {
+                    Row({ space: 8 }) {
+                      LoadingProgress().width(14).height(14).color(Tokens.accent)
+                      Text(this.cmdBusyText)
+                        .fontSize(Tokens.fsCaption)
+                        .fontColor(Tokens.accent)
+                        .layoutWeight(1)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }
+                    .width('100%')
+                    .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                    .margin({ bottom: 8 })
+                    .borderRadius(Tokens.rMd)
+                    .backgroundColor(Tokens.accentSoft)
+                    .transition(Motion.panelTransition(this.motionMode))
+                  }
+                }
+                .width('100%')
+                .translate({ y: -this.kbSlot1 })
+              }
+
+              Column() {
+                if (this.composerExpanded) {
+                  Column() {
+                    Row()
+                      .width(36)
+                      .height(4)
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.line)
+                      .margin({ top: 2, bottom: 6 })
+
+                    Row({ space: 8 }) {
+                      Text('长文编辑')
+                        .fontSize(Tokens.fsBody)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.fg)
+
+                      Text(this.draftStatsText())
+                        .fontSize(Tokens.fsCaption)
+                        .fontFamily('monospace')
+                        .fontColor(Tokens.dim2)
+                        .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(Mat.subCardBg(this.hdsOn))
+
+                      Blank()
+
+                      if (this.draft !== '') {
+                        Text('清空')
+                          .fontSize(Tokens.fsCaption)
+                          .fontColor(Tokens.dim)
+                          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor(Mat.subCardBg(this.hdsOn))
+                          .border(Mat.subCardBorder(this.hdsOn))
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                          .onClick(() => {
+                            this.clearDraftFromExpanded();
+                          })
+                      }
+
+                      Stack({ alignContent: Alignment.Center }) {
+                        SymbolGlyph($r('sys.symbol.arrow_down_right_and_arrow_up_left'))
+                          .fontSize(15)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor([Tokens.dim])
+                          .symbolEffect(Motion.replaceEffect(), this.expandIconTrigger)
+                      }
+                      .width(30)
+                      .height(30)
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Mat.subCardBg(this.hdsOn))
+                      .border(Mat.subCardBorder(this.hdsOn))
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+                      .accessibilityText('收起编辑')
+                      .onClick(() => {
+                        this.setComposerExpanded(false);
+                      })
+                    }
+                    .width('100%')
+                    .padding({ left: 14, right: 12, bottom: 8 })
+                    .alignItems(VerticalAlign.Center)
+
+                    Row()
+                      .width('100%')
+                      .height(0.5)
+                      .backgroundColor(Tokens.lineSoft)
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Center)
+                  .transition(TransitionEffect.OPACITY.animation({ duration: Motion.fade, curve: Motion.std }))
+                  .gesture(
+                    PanGesture({ direction: PanDirection.Vertical, distance: 4 })
+                      .onActionUpdate((e: GestureEvent) => {
+                        if (e.offsetY > 0) {
+                          this.expandDragY = Math.min(180, e.offsetY);
+                        } else {
+                          this.expandDragY = 0;
                         }
                       })
-                    }, (a: PendingAsk) => a.callId + '_' + String(a.questions.length))
-                  }
-                  .width('100%')
-                  .margin({ bottom: 8 })
+                      .onActionEnd((e: GestureEvent) => {
+                        if (e.offsetY > 52 || e.velocityY > 450) {
+                          this.setComposerExpanded(false);
+                        } else {
+                          try {
+                            this.getUIContext().animateTo({ duration: Motion.move, curve: Motion.std }, () => {
+                              this.expandDragY = 0;
+                            });
+                          } catch (_err) {
+                            this.expandDragY = 0;
+                          }
+                        }
+                      })
+                  )
                 }
 
-                if (this.rescue.length > 0) {
-                  OutboxRescueCard({
-                    count: this.rescue.length,
-                    firstText: this.rescue[0].text,
-                    busy: this.rescueBusy,
-                    onResend: (): void => { void this.resendRescue(); },
-                    onDismiss: (): void => { this.dismissRescue(); }
-                  })
-                }
-
-                if (this.pendFiles.length + this.queueItems.length > 0) {
-                  PendingBoard({
-                    rows: buildPendRows(this.pendFiles, this.queueItems),
-                    cardH: this.pendCardHeight(),
-                    onFire: (r: PendRow): void => { this.fireRow(r); },
-                    onEdit: (r: PendRow): void => {
-                      const q: QueuedItem | null = this.queueById(r.id);
-                      if (q !== null) this.doQueueEdit(q);
-                    },
-                    onRemove: (r: PendRow): void => { this.dropRow(r); },
-                    onMove: (from: number, to: number): void => { this.pendMove(from, to); },
-                    onHeight: (h: number): void => {
-                      if (Math.abs(h - this.pendH) > 1) {
-                        this.pendH = h;
-                      }
-                    }
-                  })
-                }
-              }
-              .width('100%')
-              .translate({ y: -this.kbSlot3 })
-
-              Column() {
-                if (this.tasks.length > 0 && !this.attachOn) {
-                  TaskStepsCard({
-                    tasks: this.tasks,
-                    running: this.running,
-                    onDismiss: (): void => { this.dismissTasksNow(); }
-                  })
-                }
-              }
-              .width('100%')
-              .translate({ y: -this.kbSlot2 })
-
-              Column() {
-                if (this.planActive) {
-                  PlanModeBanner({
-                    busy: this.planBusy,
-                    onClose: (): void => { void this.togglePlanMode(false); }
-                  })
-                }
-
-                if (this.cmdBusyText !== '' && !this.attachOn) {
-                  Row({ space: 8 }) {
-                    LoadingProgress().width(14).height(14).color(Tokens.accent)
-                    Text(this.cmdBusyText)
-                      .fontSize(Tokens.fsCaption)
-                      .fontColor(Tokens.accent)
-                      .layoutWeight(1)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  }
-                  .width('100%')
-                  .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-                  .margin({ bottom: 8 })
-                  .borderRadius(Tokens.rMd)
-                  .backgroundColor(Tokens.accentSoft)
-                  .transition(Motion.panelTransition(this.motionMode))
-                }
-              }
-              .width('100%')
-              .translate({ y: -this.kbSlot1 })
-
-              Column() {
                 if (this.pendImgs.length > 0) {
                   PendingImages({
                     images: this.pendImgs,
@@ -2824,17 +3001,24 @@ export struct ChatPage {
                 }
 
                 Row() {
-                  TextArea({ placeholder: '发消息，或输入 / 呼出指令…', text: this.draft })
+                  TextArea({
+                    placeholder: this.composerExpanded ? '支持多行长文与结构化指令，回车换行…' : '发消息，或输入 / 呼出指令…',
+                    text: this.draft
+                  })
                     .placeholderColor(Tokens.dim2)
                     .fontColor(Tokens.fg)
                     .fontSize(Tokens.fsBodyLg)
-                    .lineHeight(21)
-                    .padding({ left: 12, right: 4, top: 12, bottom: 12 })
+                    .lineHeight(this.composerExpanded ? 23 : 21)
+                    .padding(this.composerExpanded
+                      ? { left: 14, right: 14, top: 10, bottom: 10 }
+                      : { left: 12, right: 4, top: 12, bottom: 12 })
                     .backgroundColor(Color.Transparent)
                     .layoutWeight(1)
-                    .constraintSize({ minHeight: 46, maxHeight: 87 })
+                    .constraintSize(this.composerExpanded
+                      ? { minHeight: this.expandedTextAreaHeight(), maxHeight: this.expandedTextAreaHeight() }
+                      : { minHeight: 46, maxHeight: 96 })
                     .barState(BarState.Auto)
-                    .enterKeyType(this.enterSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
+                    .enterKeyType(this.enterSend && !this.composerExpanded ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
                     .onChange((v: string) => {
                       const prev: string = this.draft;
                       this.draft = v;
@@ -2856,25 +3040,30 @@ export struct ChatPage {
                       this.refreshWinHeight();
                     })
                     .onSubmit(() => {
-                      if (this.enterSend) void this.send();
+                      if (this.enterSend && !this.composerExpanded) void this.send();
                     })
 
-                  Row() {
-                    Image($r('app.media.ic_expand')).width(18).height(18).fillColor(Tokens.dim).draggable(false)
+                  if (!this.composerExpanded) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+                        .fontSize(16)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor([Tokens.dim])
+                        .symbolEffect(Motion.replaceEffect(), this.expandIconTrigger)
+                    }
+                    .width(36)
+                    .height(36)
+                    .borderRadius(Tokens.rPill)
+                    .margin({ left: 2, right: 6, top: 5 })
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+                    .accessibilityText('展开编辑')
+                    .onClick(() => {
+                      this.setComposerExpanded(true);
+                    })
                   }
-                  .width(40)
-                  .height(40)
-                  .justifyContent(FlexAlign.Center)
-                  .margin({ left: 2, right: 6 })
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-                  .accessibilityText('展开编辑')
-                  .onClick(() => {
-                    Haptics.tap();
-                    this.queueEditId = '';
-                    this.bigEditOn = true;
-                  })
                 }
                 .width('100%')
+                .alignItems(VerticalAlign.Top)
 
                 Row() {
                   if (this.sessionCaps().goalMode || this.ctx !== null) {
@@ -2953,14 +3142,14 @@ export struct ChatPage {
               .width('100%')
               .padding({ top: 6, bottom: 6 })
               .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
-              .backgroundEffect(Mat.composerGlassEffect(this.hdsOn, this.attachOn || this.pendImgs.length > 0))
+              .backgroundEffect(Mat.composerGlassEffect(this.hdsOn, this.composerExpanded || this.attachOn || this.pendImgs.length > 0))
               .visualEffect(this.buildComposerEffect())
               .borderRadius(Tokens.rCard)
               .border(Mat.glassRimBorder(this.hdsOn))
               .shadow(Mat.glassFloatShadow(this.hdsOn))
               .overlay(this.composerGlowOverlay())
               .clip(true)
-              .translate({ y: -this.kbSlot0 })
+              .translate({ y: -this.kbSlot0 + (this.composerExpanded ? this.expandDragY : 0) })
               .onTouch((e: TouchEvent) => {
                 if (!this.hdsOn) {
                   return;
@@ -2983,7 +3172,7 @@ export struct ChatPage {
                 const w: number = Number(newValue.width);
                 const h: number = Number(newValue.height);
                 if (w > 40) this.composerW = w;
-                if (h > 0 && Math.abs(h - this.inputH) > 1) this.inputH = h;
+                if (!this.composerExpanded && h > 0 && Math.abs(h - this.inputH) > 1) this.inputH = h;
                 if (h > 0) this.composerH = h;
               })
             }
@@ -2991,7 +3180,7 @@ export struct ChatPage {
             .constraintSize({ maxWidth: this.wideScreen ? 760 : 9999 })
             .onAreaChange((_oldVal: Area, newVal: Area) => {
               const h: number = Number(newVal.height);
-              if (h > 0 && Math.abs(h - this.bottomStackH) > 1) {
+              if (!this.composerExpanded && h > 0 && Math.abs(h - this.bottomStackH) > 1) {
                 this.bottomStackH = h;
               }
             })
@@ -3004,7 +3193,7 @@ export struct ChatPage {
         .height('100%')
         .hitTestBehavior(HitTestMode.Transparent)
 
-        if (!this.atBottom) {
+        if (!this.atBottom && !this.composerExpanded) {
           ScrollBottomFab({
             baseBottom: this.padForKb(0) + 12,
             liftY: this.kbSlotFab + (this.bottomStackH > 0 ? this.bottomStackH : (this.inputH > 0 ? this.inputH : 104)),
@@ -3149,7 +3338,7 @@ export struct ChatPage {
         }
       })
     }
-    .hideTitleBar(this.bigEditOn || this.extrasMode !== '' || this.searchOn || this.webConsoleOn)
+    .hideTitleBar(this.extrasMode !== '' || this.searchOn || this.webConsoleOn)
     .titleBar(this.hdsTitle())
     .padding({ top: 0 })
     .onBackPressed(() => {
@@ -3160,6 +3349,10 @@ export struct ChatPage {
         this.bigEditOn = false;
         this.queueEditId = '';
         this.editBuf = '';
+        return true;
+      }
+      if (this.composerExpanded) {
+        this.setComposerExpanded(false);
         return true;
       }
       if (this.attachOn) { this.attachOn = false; this.slashOpened = false; return true; }

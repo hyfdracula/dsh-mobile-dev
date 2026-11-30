@@ -617,13 +617,13 @@ export struct SettingsPage {
     return 'neutral';
   }
 
-  private navIconRes(id: string): Resource {
-    if (id === 'connect') return $r('app.media.ic_pc');
-    if (id === 'agents') return $r('app.media.ic_set_agent');
-    if (id === 'appearance') return $r('app.media.ic_set_look');
-    if (id === 'notify') return $r('app.media.ic_set_bell');
-    if (id === 'data') return $r('app.media.ic_set_disk');
-    return $r('app.media.ic_set_info');
+  private navIconSymbol(id: string): Resource {
+    if (id === 'connect') return $r('sys.symbol.display');
+    if (id === 'agents') return $r('sys.symbol.wand_and_stars');
+    if (id === 'appearance') return $r('sys.symbol.paintbrush_pointed_circle_fill');
+    if (id === 'notify') return $r('sys.symbol.bell_fill');
+    if (id === 'data') return $r('sys.symbol.externaldrive_fill');
+    return $r('sys.symbol.info_circle_fill');
   }
 
   private aboutRows(): AboutRow[] {
@@ -684,8 +684,7 @@ export struct SettingsPage {
   navRowCard(r: NavRow, fallbackDistVp: number) {
     Row() {
       CardIcon({
-        imageRes: this.navIconRes(r.id),
-        useImage: true,
+        symbol: this.navIconSymbol(r.id),
         badgeSize: 24,
         glyphSize: 22,
         entered: this.rootEntered,
@@ -784,7 +783,21 @@ export struct SettingsPage {
       }
       .alignItems(HorizontalAlign.Start).layoutWeight(1).margin({ left: 12 })
 
-      if (!this.loading && this.err === '') {
+      if (this.loading) {
+        Row({ space: 5 }) {
+          LoadingProgress()
+            .width(13)
+            .height(13)
+            .color(Tokens.accent)
+          Text('检测中')
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.accent)
+        }
+        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Tokens.accentSoft)
+        .alignItems(VerticalAlign.Center)
+      } else if (this.err === '') {
         Row() {
           Row().width(7).height(7).borderRadius(Tokens.rPill).backgroundColor(Tokens.ok)
           Text(this.lan ? '局域网' : '公网')
@@ -795,7 +808,7 @@ export struct SettingsPage {
         .padding({ left: 8, right: 8, top: 4, bottom: 4 })
         .borderRadius(Tokens.rPill)
         .backgroundColor(Tokens.doneBg)
-      } else if (!this.loading && this.err !== '') {
+      } else {
         Row() {
           Row().width(7).height(7).borderRadius(Tokens.rPill).backgroundColor(Tokens.err)
           Text('未连接')

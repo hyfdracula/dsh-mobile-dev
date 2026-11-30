@@ -179,7 +179,7 @@ export struct TrajectoryCard {
         if (Motion.isVivid(this.motionMode)) {
           this.chevronTrigger += 1;
         }
-        this.getUIContext().animateTo(Motion.moveOpts(this.motionMode), () => {
+        this.getUIContext().animateTo({ duration: Motion.move, curve: Motion.std }, () => {
           this.expanded = !this.expanded;
         });
       })

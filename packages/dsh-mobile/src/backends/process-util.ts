@@ -107,10 +107,16 @@ export function resolveCliCommand(name: string, force = false): ResolvedCli | nu
   }
   if (isWin && process.env.LOCALAPPDATA) {
     searchDirs.push(join(process.env.LOCALAPPDATA, 'agy', 'bin'))
+    searchDirs.push(join(process.env.LOCALAPPDATA, 'openclaw', 'bin'))
   }
   if (isWin && process.env.USERPROFILE) {
     searchDirs.push(join(process.env.USERPROFILE, '.local', 'bin'))
     searchDirs.push(join(process.env.USERPROFILE, '.antigravity', 'bin'))
+    searchDirs.push(join(process.env.USERPROFILE, '.openclaw', 'bin'))
+  }
+  if (!isWin) {
+    searchDirs.push(join(homedir(), '.local', 'bin'))
+    searchDirs.push(join(homedir(), '.openclaw', 'bin'))
   }
   const pathEnv = process.env.PATH || process.env.Path || ''
   for (const d of pathEnv.split(delimiter)) {
