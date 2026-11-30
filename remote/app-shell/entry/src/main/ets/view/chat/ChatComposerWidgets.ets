@@ -1,5 +1,4 @@
 import { AgentRef } from '../../common/Api';
-import { TopFade } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
@@ -143,23 +142,6 @@ export struct HeaderTitleCapsule {
       Haptics.tap();
       this.onTap();
     })
-  }
-}
-
-@Component
-export struct ChatTopBackdrop {
-  @Prop immersive: boolean = true;
-  @Prop topInset: number = 40;
-  @StorageLink('hdsOn') hdsOn: boolean = true;
-  @StorageLink('themeDark') themeDark: boolean = true;
-
-  build() {
-    Column() {
-      TopFade()
-    }
-    .width('100%')
-    .hitTestBehavior(HitTestMode.None)
-    .position({ x: 0, y: 0 })
   }
 }
 

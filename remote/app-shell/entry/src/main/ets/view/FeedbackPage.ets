@@ -3,7 +3,7 @@ import { picker } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { AppCtx } from '../common/AppCtx';
-import { PageHeader, TopFade } from '../common/Chrome';
+import { PageHeader } from '../common/Chrome';
 import {
   appVersion,
   contactPref,
@@ -476,7 +476,6 @@ export struct FeedbackPage {
           .align(Alignment.Top)
         }
 
-        TopFade()
         Column() {
           PageHeader({
             title: this.titleOf(name),
@@ -554,7 +553,6 @@ export struct FeedbackPage {
         .edgeEffect(EdgeEffect.Spring)
         .align(Alignment.Top)
 
-        TopFade()
         Column() {
           PageHeader({
             title: '反馈与支持',

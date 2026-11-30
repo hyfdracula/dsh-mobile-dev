@@ -5,7 +5,7 @@ import { isLanUrl } from '../common/ApiUtil';
 import { AppCtx } from '../common/AppCtx';
 import { AppIcon, ICON_DARK } from '../common/AppIcon';
 import { CardIcon } from '../common/CardIcon';
-import { PageHeader, TopFade } from '../common/Chrome';
+import { PageHeader } from '../common/Chrome';
 import { copyText } from '../common/Clipboard';
 import { Haptics } from '../common/Haptics';
 import { Mat } from '../common/Mat';
@@ -1243,7 +1243,6 @@ export struct PairPage {
       .edgeEffect(EdgeEffect.Spring)
       .align(Alignment.Top)
 
-      TopFade()
       Column() {
         PageHeader({
           title: this.isPrepareMode() ? '电脑端准备' : '连接电脑',

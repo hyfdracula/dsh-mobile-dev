@@ -188,9 +188,9 @@
     - **现象**：会话列表点击「置顶 / 取消置顶」时卡片瞬间硬跳到顶部或下方，无过渡动画。
     - **根因与解法**：`SessionDataSource.replaceAll` 直接调用 `onDataReloaded()` 会令 `LazyForEach` 放弃逐项动画；新增 `SessionDataSource.replaceWithDiff(next)` 精确派发 `onDataDelete` 与 `onDataAdd`，在 `SessionList.applyListMutationAnimated` 中先为目标卡片绑定 `.geometryTransition('pin_fly_' + id, { follow: true })`，再于下一帧在 `animateTo(Motion.baseElastic())` 内执行增量差异更新，实现卡片弹性飞升与邻卡顺滑让位。
 
-16. **全站顶部同色渐隐遮罩（`TopFade`）高度割裂与非响应式坑**
-    - **现象**：聊天页沉浸态顶部渐隐为 `topInset + 18vp`，而会话列表与设置等页面硬编码为 `topInset + 68vp` 导致顶部发雾高度不统一，且 `TopFade.fadeHeight` 原为普通属性非 `@Prop`，切换沉浸/经典皮肤时不会实时刷新。
-    - **根因与解法**：`Chrome.ets` 的 `TopFade` 统一改为 `@Prop fadeHeight: number = 0`、`@Prop solidExtra: number = 68`、`@StorageLink('hdsOn')` 与 `@StorageLink('topInset')` 响应式计算——沉浸态（`hdsOn = true`）全站统一对齐聊天页 `topInset + 18vp`（仅托住状态栏，不遮挡顶栏玻璃折射），经典实色态（`hdsOn = false`）统一使用 `topInset + solidExtra`（默认 `68vp`，带切换条的 `ExtrasPanel` 为 `108vp`）。
+16. **全站取消顶部同色渐隐遮罩（原 `TopFade` / `ChatTopBackdrop`）约定**
+    - **背景**：早先会话列表、设置页与聊天页分别挂载不同高度的 `TopFade` 顶部同色渐隐遮罩，导致顶栏附近观感割裂与发雾。
+    - **最终定稿（`v3.2.9`）**：全站所有页面（会话列表、聊天页、设置根页及全部二级子页、反馈页、存储空间、配对页、预设页、扩展工具页）均**彻底移除顶部渐变遮罩**（已删除 `Chrome.ets` `TopFade` 与 `ChatComposerWidgets.ets` `ChatTopBackdrop`），滚动内容在透明 HDS 浮动顶栏与状态栏下方保持通透无遮挡；勿再重新引入顶部发雾遮罩（仅聊天页底部输入总成下方保留原有底部渐隐衬托）。
 
 17. **华为 Push Kit 远程通知手动进入聊天页后状态栏图标未清除坑**
     - **现象**：收到华为 Push Kit 后台推送后，用户不点击通知横幅而是手动点桌面图标进入应用再点进对应聊天页，手机顶部状态栏的通知图标及角标仍残留未移除。

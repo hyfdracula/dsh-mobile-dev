@@ -5,7 +5,7 @@ import { Api, ApiInfo, SessionRow } from '../common/Api';
 import { AppCtx } from '../common/AppCtx';
 import { AppIcon, ICON_DARK } from '../common/AppIcon';
 import { CardIcon } from '../common/CardIcon';
-import { PageHeader, TopFade, buildTransparentHdsTitle } from '../common/Chrome';
+import { PageHeader, buildTransparentHdsTitle } from '../common/Chrome';
 import { Haptics } from '../common/Haptics';
 import { LegalDocKind } from '../common/LegalDocs';
 import { LinkLog } from '../common/LinkLog';
@@ -1134,8 +1134,6 @@ export struct SettingsPage {
           }
           .width('100%').height('100%').scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring).align(Alignment.Top)
-
-          TopFade()
         }
         .width('100%').height('100%').backgroundColor(this.themeBg)
       }
@@ -1195,7 +1193,6 @@ export struct SettingsPage {
             .width('100%').height('100%').scrollBar(BarState.Off)
             .edgeEffect(EdgeEffect.Spring).align(Alignment.Top)
 
-            TopFade()
             this.rootHeader()
           }
           .width('100%').height('100%').backgroundColor(this.themeBg)

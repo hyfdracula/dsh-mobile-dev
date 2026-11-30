@@ -1,6 +1,6 @@
 import { HdsNavDestination, HdsNavigationTitleBarOptions } from '@kit.UIDesignKit';
 import { Api, PermRow, PresetRow } from '../common/Api';
-import { PageHeader, TopFade, buildTransparentHdsTitle } from '../common/Chrome';
+import { PageHeader, buildTransparentHdsTitle } from '../common/Chrome';
 import { copyText } from '../common/Clipboard';
 import { Haptics } from '../common/Haptics';
 import { Mat } from '../common/Mat';
@@ -528,8 +528,6 @@ export struct PresetsPage {
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
         .align(Alignment.Top)
-
-        TopFade()
       }
       .width('100%')
       .height('100%')

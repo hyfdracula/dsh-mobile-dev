@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { AppCtx } from '../common/AppCtx';
-import { PageHeader, TopFade } from '../common/Chrome';
+import { PageHeader } from '../common/Chrome';
 import { Haptics } from '../common/Haptics';
 import {
   Bucket,
@@ -938,7 +938,6 @@ export struct StoragePage {
         .align(Alignment.Top)
       }
 
-      TopFade()
       Column() {
         PageHeader({
           title: '存储空间',

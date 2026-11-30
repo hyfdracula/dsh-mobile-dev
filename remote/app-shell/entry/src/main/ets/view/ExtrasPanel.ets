@@ -1,7 +1,7 @@
 import { Api } from '../common/Api';
 import { Tokens } from '../common/Tokens';
 import { Motion } from '../common/Motion';
-import { PageHeader, TopFade } from '../common/Chrome';
+import { PageHeader } from '../common/Chrome';
 import { Haptics } from '../common/Haptics';
 import { ExtrasTabOpt } from './extras/ExtrasCommon';
 import { PluginsView } from './extras/PluginsView';
@@ -239,13 +239,6 @@ export struct ExtrasPanel {
         .backgroundColor(this.themeBg)
         .transition(TransitionEffect.OPACITY.animation({ duration: Motion.fade, curve: Motion.std }))
       }
-
-      // 顶部渐隐层
-      Column() {
-        TopFade({ solidExtra: this.showModeSwitcher() ? 108 : 68 })
-      }
-      .width('100%')
-      .hitTestBehavior(HitTestMode.None)
 
       // 统一顶栏（仅会话工作区工具显示横向切换胶囊栏，插件与自动化任务保持独立）
       Column() {

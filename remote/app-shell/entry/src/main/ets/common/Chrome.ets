@@ -255,45 +255,6 @@ export struct PageHeader {
 }
 
 /**
- * 顶部同色渐隐：
- * - 沉浸态（hdsOn = true）全站统一对齐聊天页，固定 topInset + 18，仅托住状态栏而不遮挡顶栏玻璃折射；
- * - 经典实色态（hdsOn = false）全站统一使用 topInset + solidExtra（默认 68vp）；
- * - 若显式传入大于 0 的 fadeHeight，则按显式高度渲染。
- */
-@Component
-export struct TopFade {
-  @Prop fadeHeight: number = 0;
-  @Prop solidExtra: number = 68;
-  @StorageLink('themeBg') themeBg: string = Tokens.bg;
-  @StorageLink('hdsOn') hdsOn: boolean = true;
-  @StorageLink('topInset') topInset: number = 40;
-
-  private resolvedHeight(): number {
-    if (this.fadeHeight > 0) {
-      return this.fadeHeight;
-    }
-    return this.hdsOn ? (this.topInset + 18) : (this.topInset + this.solidExtra);
-  }
-
-  private transparentStop(): string {
-    const raw: string = this.themeBg.startsWith('#') ? this.themeBg.slice(1) : this.themeBg;
-    const rgb: string = raw.length === 8 ? raw.slice(2) : raw;
-    return '#00' + rgb;
-  }
-
-  build() {
-    Row()
-      .width('100%')
-      .height(this.resolvedHeight())
-      .linearGradient({
-        angle: 180,
-        colors: [[this.themeBg, 0.0], [this.themeBg, 0.42], [this.transparentStop(), 1.0]]
-      })
-      .hitTestBehavior(HitTestMode.None)
-  }
-}
-
-/**
  * 构建无整条底板、无滚动灰罩的透明 HDS 标题栏配置，收口列表页与聊天页的重复样板代码。
  */
 export function buildTransparentHdsTitle(stack: CustomBuilder): HdsNavigationTitleBarOptions {

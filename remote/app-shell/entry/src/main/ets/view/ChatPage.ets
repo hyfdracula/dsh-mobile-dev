@@ -63,7 +63,6 @@ import { BigEditorOverlay } from './chat/BigEditorOverlay';
 import { ChatBubbleItem } from './chat/ChatBubbleItem';
 import {
   ChatEmptyWelcome,
-  ChatTopBackdrop,
   ComposerSendCluster,
   ContextPill,
   HeaderCirclePill,
@@ -2662,14 +2661,6 @@ export struct ChatPage {
           } catch (e) {}
         })
         .hitTestBehavior(HitTestMode.Transparent)
-
-        // 顶部柔和渐隐/非沉浸回退衬板（四枚顶栏控件已归位至 HdsNavDestination.titleBar 以启用真实沉浸光感）
-        if (!this.bigEditOn && this.extrasMode === '' && !this.searchOn && !this.webConsoleOn) {
-          ChatTopBackdrop({
-            immersive: this.immersiveOn(),
-            topInset: this.topInset
-          })
-        }
 
         // 底部输入总成（L4 居中限宽 760vp，各层级按 kbSlot0..3 依次排排队物理耦合）
         Stack({ alignContent: Alignment.Bottom }) {

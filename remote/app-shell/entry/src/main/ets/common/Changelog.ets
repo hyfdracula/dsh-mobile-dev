@@ -41,6 +41,15 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.2.9',
+    date: '2026-11-30',
+    channel: 'dev',
+    summary: '全站完全移除顶部渐变遮罩，让滚动卡片与聊天气泡在顶栏与状态栏下方保持通透无遮挡',
+    items: [
+      '彻底移除 Chrome.ets TopFade、ChatTopBackdrop 以及会话列表、聊天页、设置页、反馈页、存储空间、配对页、预设页和扩展工具页的全部顶部渐变遮罩层，消除顶部发雾并减少冗余渲染节点'
+    ]
+  },
+  {
     version: 'v3.2.8',
     date: '2026-11-30',
     channel: 'dev',

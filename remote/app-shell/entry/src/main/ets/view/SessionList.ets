@@ -12,7 +12,7 @@ import {
 import { Mat } from '../common/Mat';
 import { Tokens } from '../common/Tokens';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../common/Motion';
-import { TopFade, buildTransparentHdsTitle } from '../common/Chrome';
+import { buildTransparentHdsTitle } from '../common/Chrome';
 import { EmptyState } from '../common/Widgets';
 import { copyText } from '../common/Clipboard';
 import { Haptics } from '../common/Haptics';
@@ -1383,15 +1383,6 @@ export struct SessionList {
       .width('100%')
       .height('100%')
       .alignItems(HorizontalAlign.Center)
-
-      // 顶部同色渐隐：在 HDS 浮动顶栏正下方承接滚动列表（F02）
-      Row() {
-        TopFade()
-      }
-      .width('100%')
-      .position({ x: 0, y: 0 })
-      .hitTestBehavior(HitTestMode.None)
-      .visibility(this.refreshing ? Visibility.Hidden : Visibility.Visible)
 
       if (!this.selectOn && !this.archivedView) {
         Column() {
