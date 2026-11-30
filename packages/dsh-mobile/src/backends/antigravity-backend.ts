@@ -16,6 +16,7 @@ import { cloneTaskSteps } from '../task-steps.ts'
 import { AcpSessionBackend, type AcpCliSpec } from './acp-backend.ts'
 import {
   clearAntigravityAborted,
+  clearAntigravityLiveGrace,
   deleteAntigravityLocalArtifacts,
   findAntigravityProjectIdForCwd,
   invalidateAntigravitySessionIndex,
@@ -91,6 +92,7 @@ export class AntigravityBackend extends AcpSessionBackend {
   private readonly realToDraft = new Map<string, string>()
   private readonly desktopWatchers = new Set<string>()
   private readonly pendingDoneTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly desktopRunStateCache = new Map<string, { state: 'running' | 'idle'; checkedAt: number }>()
   private readonly rawVariantByKey = new Map<string, string>()
   private readonly groupedBaseIds = new Set<string>()
   private readonly defaultEffortByBase = new Map<string, string>()
@@ -202,6 +204,41 @@ export class AntigravityBackend extends AcpSessionBackend {
     return parts.join('\n')
   }
 
+  /**
+   * 通过本机 Antigravity Language Server 的官方 `ConversationService/GetConversation`
+   * 获取指定会话的权威实时运行态（`RUN_STATE_RUNNING` / `RUN_STATE_IDLE`），带短时内存缓存。
+   */
+  private async queryDesktopRunState(realId: string, maxCacheMs = 1500): Promise<'running' | 'idle' | 'unknown'> {
+    if (!this.bridgeBus?.hasLiveAntigravityLs()) return 'unknown'
+    const now = Date.now()
+    const cached = this.desktopRunStateCache.get(realId)
+    if (cached && now - cached.checkedAt < maxCacheMs) {
+      return cached.state
+    }
+    const lsRes = await this.bridgeBus.callAntigravityConversationService(
+      'GetConversation',
+      { conversationId: realId },
+      1500,
+    ).catch(() => null)
+    if (!lsRes?.ok) return 'unknown'
+    const conv = (lsRes.data?.conversation && typeof lsRes.data.conversation === 'object'
+      ? lsRes.data.conversation
+      : lsRes.data) as Record<string, unknown> | undefined
+    const stateObj = conv?.state && typeof conv.state === 'object'
+      ? (conv.state as Record<string, unknown>)
+      : null
+    const runState = typeof stateObj?.runState === 'string' ? stateObj.runState : ''
+    if (runState === 'RUN_STATE_RUNNING' || runState === 'RUN_STATE_CANCELLING') {
+      this.desktopRunStateCache.set(realId, { state: 'running', checkedAt: now })
+      return 'running'
+    }
+    if (runState === 'RUN_STATE_IDLE') {
+      this.desktopRunStateCache.set(realId, { state: 'idle', checkedAt: now })
+      return 'idle'
+    }
+    return 'unknown'
+  }
+
   private cancelPendingDone(rawId: string): void {
     const realId = this.resolveRawId(rawId)
     const t = this.pendingDoneTimers.get(realId)
@@ -224,29 +261,16 @@ export class AntigravityBackend extends AcpSessionBackend {
       void (async () => {
         if (this.deletedRawIds.has(realId)) return
         if (super.isRunning(realId)) return
-        if (this.bridgeBus?.isSessionRunningViaBridge('antigravity', realId) === true) return
-        const disk = probeAntigravityDiskActivity(realId)
-        if (disk.running) return
-        if (this.bridgeBus?.hasLiveAntigravityLs()) {
-          const lsRes = await this.bridgeBus.callAntigravityConversationService(
-            'GetConversation',
-            { conversationId: realId },
-            3000,
-          ).catch(() => null)
-          const conv = (lsRes?.data?.conversation && typeof lsRes.data.conversation === 'object'
-            ? lsRes.data.conversation
-            : lsRes?.data) as Record<string, unknown> | undefined
-          const stateObj = conv?.state && typeof conv.state === 'object'
-            ? (conv.state as Record<string, unknown>)
-            : null
-          const runState = typeof stateObj?.runState === 'string' ? stateObj.runState : ''
-          if (runState === 'RUN_STATE_RUNNING' || runState === 'RUN_STATE_CANCELLING') {
-            return
-          }
+        this.desktopRunStateCache.delete(realId)
+        const lsState = await this.queryDesktopRunState(realId, 0)
+        if (lsState === 'running') return
+        if (lsState === 'unknown') {
+          if (this.bridgeBus?.isSessionRunningViaBridge('antigravity', realId) === true) return
+          const disk = probeAntigravityDiskActivity(realId)
+          if (disk.running) return
         }
-        setAntigravityBridgeLiveHint(realId, { running: false })
-        const c = this.sessions.get(realId)
-        if (c) c.running = false
+        clearAntigravityLiveGrace(realId)
+        this.bridgeBus?.markSessionIdle('antigravity', realId)
         this.emitAliased(realId, { type: 'done', running: false })
         this.triggerNotify(realId, 'done', status)
       })()
@@ -306,9 +330,9 @@ export class AntigravityBackend extends AcpSessionBackend {
             if (sawRunning || elapsed >= 3600) {
               idleConsecutive += 1
               if (idleConsecutive >= 3) {
-                setAntigravityBridgeLiveHint(realId, { running: false })
-                const c = this.sessions.get(realId)
-                if (c) c.running = false
+                clearAntigravityLiveGrace(realId)
+                this.bridgeBus?.markSessionIdle('antigravity', realId)
+                this.desktopRunStateCache.set(realId, { state: 'idle', checkedAt: Date.now() })
                 this.scheduleConfirmedDone(realId, 'completed')
                 return
               }
@@ -477,13 +501,20 @@ export class AntigravityBackend extends AcpSessionBackend {
       cache.model = ev.model
     }
     cache.updatedAt = Date.now()
+    this.desktopRunStateCache.delete(ev.rawId)
 
-    if (ev.event === 'Stop') {
-      setAntigravityBridgeLiveHint(ev.rawId, { running: false })
+    if (ev.event === 'Stop' || ev.isStop) {
+      clearAntigravityLiveGrace(ev.rawId)
+      this.bridgeBus?.markSessionIdle('antigravity', ev.rawId)
       // 若当前没有本机手机发起的 ACP 回合在跑，经静默确认后发出桌面端完成通知（防中间步骤误报多次）
       if (!super.isRunning(ev.rawId)) {
         this.scheduleConfirmedDone(ev.rawId, ev.terminationReason === 'ERROR' ? 'error' : 'completed')
       }
+      return
+    }
+
+    if (ev.event === 'PostInvocation') {
+      // 单次模型响应完成：若后续有工具调用会立刻触发 PreToolUse，不再用 PostInvocation 延长运行态租期
       return
     }
 
@@ -560,6 +591,10 @@ export class AntigravityBackend extends AcpSessionBackend {
     const realId = this.resolveRawId(rawId)
     if (this.pendingDrafts.has(realId)) return false
     if (super.isRunning(realId)) return true
+    const lsCached = this.desktopRunStateCache.get(realId)
+    if (lsCached && Date.now() - lsCached.checkedAt < 2500) {
+      return lsCached.state === 'running'
+    }
     if (this.bridgeBus?.isSessionRunningViaBridge('antigravity', realId)) return true
     return probeAntigravityDiskActivity(realId).running
   }
@@ -685,6 +720,7 @@ export class AntigravityBackend extends AcpSessionBackend {
               time: Date.now(),
             })
           }
+          this.desktopRunStateCache.set(newCid, { state: 'running', checkedAt: Date.now() })
           setAntigravityBridgeLiveHint(newCid, { running: true })
           this.emitAliased(newCid, { type: 'status', running: true })
           this.watchDesktopTurnCompletion(newCid)
@@ -723,6 +759,7 @@ export class AntigravityBackend extends AcpSessionBackend {
             time: Date.now(),
           })
         }
+        this.desktopRunStateCache.set(realId, { state: 'running', checkedAt: Date.now() })
         setAntigravityBridgeLiveHint(realId, { running: true })
         this.emitAliased(realId, { type: 'status', running: true })
         this.watchDesktopTurnCompletion(realId)
@@ -738,13 +775,12 @@ export class AntigravityBackend extends AcpSessionBackend {
     const realId = this.resolveRawId(rawId)
     this.cancelPendingDone(realId)
     markAntigravityAborted(realId)
+    this.desktopRunStateCache.set(realId, { state: 'idle', checkedAt: Date.now() })
     this.lastTurnStatusBySession.set(realId, 'interrupted')
     this.bridgeBus?.requestAbort('antigravity', realId)
-    setAntigravityBridgeLiveHint(realId, { running: false })
+    this.bridgeBus?.markSessionIdle('antigravity', realId)
     const acpAborted = super.isRunning(realId) ? await super.abort(realId) : false
     if (!acpAborted) {
-      const c = this.sessions.get(realId)
-      if (c) c.running = false
       this.emitAliased(realId, { type: 'done', running: false })
     }
     return true
@@ -959,13 +995,12 @@ export class AntigravityBackend extends AcpSessionBackend {
         cache.updatedAt = authoritativeUpdatedAt
       }
 
+      // 注意：严禁把桌面端运行态回写进 AcpSessionCache.running，否则会污染 super.isRunning() 形成永久“进行中”自锁！
       const liveRunning =
         super.isRunning(row.rawId)
         || disk.running
         || this.bridgeBus?.isSessionRunningViaBridge('antigravity', row.rawId) === true
       row.running = liveRunning
-      const cacheForRun = this.sessions.get(row.rawId)
-      if (cacheForRun) cacheForRun.running = liveRunning
       if (!liveRunning) {
         row.lastTurnStatus = this.lastTurnStatusBySession.get(row.rawId) ?? 'completed'
       } else {
@@ -995,11 +1030,11 @@ export class AntigravityBackend extends AcpSessionBackend {
     archivedRows.sort((a, b) => b.updatedAt - a.updatedAt)
     const slicedActive = activeRows.slice(0, limit)
 
-    // 对所有置顶及前 12 条活跃会话增量校准磁盘转录，确保列表摘要始终实时反映最新一条消息而非陈旧缓存
+    // 对所有置顶、所有疑似运行中及前 12 条活跃会话增量校准磁盘转录与桌面 Language Server 权威运行态
     const refreshTargets: BackendSessionRow[] = []
     const seenRefresh = new Set<string>()
     for (const row of slicedActive) {
-      if (row.pinned && !seenRefresh.has(row.rawId)) {
+      if ((row.pinned || row.running) && !seenRefresh.has(row.rawId)) {
         seenRefresh.add(row.rawId)
         refreshTargets.push(row)
       }
@@ -1011,23 +1046,42 @@ export class AntigravityBackend extends AcpSessionBackend {
         refreshTargets.push(row)
       }
     }
-    for (const row of refreshTargets) {
+    const lsStates = this.bridgeBus?.hasLiveAntigravityLs()
+      ? await Promise.all(refreshTargets.map((row) => this.queryDesktopRunState(row.rawId, 1500)))
+      : refreshTargets.map(() => 'unknown' as const)
+
+    for (let i = 0; i < refreshTargets.length; i++) {
+      const row = refreshTargets[i]!
+      const lsState = lsStates[i] ?? 'unknown'
       const snap = readAntigravityTranscript(row.rawId)
-      if (!snap) continue
-      if (snap.preview) row.preview = snap.preview
-      const authoritativeRunning = super.isRunning(row.rawId) || snap.running
+      if (snap?.preview) row.preview = snap.preview
+      const acpRunning = super.isRunning(row.rawId)
+      let authoritativeRunning: boolean
+      if (lsState === 'running') {
+        authoritativeRunning = true
+      } else if (lsState === 'idle') {
+        authoritativeRunning = acpRunning
+        if (!acpRunning) {
+          clearAntigravityLiveGrace(row.rawId)
+          this.bridgeBus?.markSessionIdle('antigravity', row.rawId)
+        }
+      } else {
+        if (snap?.terminalSettled && !snap.running) {
+          this.bridgeBus?.markSessionIdle('antigravity', row.rawId)
+        }
+        const freshBridgeRunning = this.bridgeBus?.isSessionRunningViaBridge('antigravity', row.rawId) === true
+        authoritativeRunning = acpRunning || (snap ? snap.running : row.running) || freshBridgeRunning
+      }
       row.running = authoritativeRunning
-      const c = this.sessions.get(row.rawId)
-      if (c) c.running = authoritativeRunning
       if (!authoritativeRunning) {
         row.lastTurnStatus = this.lastTurnStatusBySession.get(row.rawId) ?? 'completed'
       } else {
         row.lastTurnStatus = undefined
       }
-      if (snap.model && !row.model) {
+      if (snap?.model && !row.model) {
         row.model = { provider: this.id, model: snap.model, reasoningEffort: '' }
       }
-      if (snap.updatedAt > row.updatedAt) {
+      if (snap && snap.updatedAt > row.updatedAt) {
         row.updatedAt = snap.updatedAt
       }
     }
@@ -1062,6 +1116,12 @@ export class AntigravityBackend extends AcpSessionBackend {
 
     const realId = this.resolveRawId(rawId)
     const cache = this.getOrCreateCache(realId)
+    const acpRunning = super.isRunning(realId)
+    const lsState = !acpRunning ? await this.queryDesktopRunState(realId, 1000) : 'unknown'
+    if (lsState === 'idle' && !acpRunning) {
+      clearAntigravityLiveGrace(realId)
+      this.bridgeBus?.markSessionIdle('antigravity', realId)
+    }
     const disk = readAntigravityTranscript(realId)
     const bridgeRunning = this.bridgeBus?.isSessionRunningViaBridge('antigravity', realId) === true
     if (disk !== null && disk.messages.length > 0) {
@@ -1080,7 +1140,10 @@ export class AntigravityBackend extends AcpSessionBackend {
       cache.loaded = true
 
       const merged = disk.messages.slice()
-      const running = cache.running || disk.running || bridgeRunning
+      const running =
+        lsState === 'running'
+          ? true
+          : (lsState === 'idle' ? acpRunning : (acpRunning || disk.running || bridgeRunning))
 
       // 合并手机刚发出但尚未落盘到 transcript_full.jsonl 的回合，防止退出重进或首秒刷盘延迟丢失消息
       const buffered = this.phoneTurnBuffer.get(realId)

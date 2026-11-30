@@ -41,6 +41,17 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.2.14',
+    date: '2026-12-01',
+    channel: 'dev',
+    summary: '根治 Antigravity 已完成会话卡在「进行中」的网关状态自锁缺陷，并接入桌面端权威运行态校验',
+    items: [
+      '修复网关 Antigravity 会话列表把桌面运行态回写进 ACP 内存缓存导致 super.isRunning() 永久自锁为「进行中」、且偶发误标「已中断」的核心缺陷',
+      '桌面端在线时直接通过官方 ConversationService/GetConversation 校验置顶与活跃会话的真实 runState（RUN_STATE_RUNNING / RUN_STATE_IDLE），彻底消除已完结会话残留「进行中」',
+      '优化 Bridge Hook 对 PostInvocation 的租期处理与通知监控状态同步，避免任务结束后继续延长运行态或被历史状态覆写',
+    ],
+  },
+  {
     version: 'v3.2.13',
     date: '2026-12-01',
     channel: 'dev',

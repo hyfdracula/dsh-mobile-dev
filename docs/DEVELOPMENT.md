@@ -303,12 +303,12 @@
     - **现象**：网关前置 Caddy / Nginx / frp 反向代理时，常规 `POST /api/e2ee/rpc` 偶发在 `80~400ms` 内返回 `HTTP 502`（反代日志报错 `EOF`），频繁触发客户端 E2EE 重新握手，甚至在发消息瞬间导致投递失败。
     - **根因与解法**：Node.js `http.Server` 默认 `keepAliveTimeout` 仅 `5000ms`，远低于反代默认连接池空闲存活时间（如 Caddy `120s`）；反代复用超过 5 秒的半关 TCP 连接写入非幂等 `POST` 时立即撞上 `EOF` 并返回 `502`；现于 `gateway/src/index.ts` 显式设置 `server.keepAliveTimeout = 65_000`、`server.headersTimeout = 70_000`、`server.requestTimeout = 0`（反代侧空闲池保持 `< 60s` 即可彻底零 `EOF`），同时客户端 `E2ee.ets` 对携带 `idem` 或 `GET` 的幂等请求遇到瞬时 `502/503/504` 自动重置通道并重握手重试一次，`ApiUtil.ets` 将无体 `502/503/504` 归类为可重试的隧道瞬断提示。
 
-18. **Antigravity 步骤间隔运行态闪断、单任务连发多条通知与状态标签滞后坑**
-    - **现象**：复杂任务多轮工具调用期间，气泡底部运行态/耗时行反复显隐导致气泡跳变；单个任务每完成一步就弹一条推送；会话列表偶发显示「进行中」，点进去刷新才变「已完成」。
+18. **Antigravity 步骤间隔运行态闪断、`AcpSessionCache.running` 自锁卡「进行中」与单任务连发通知坑**
+    - **现象**：复杂任务多轮工具调用期间，气泡底部运行态/耗时行反复显隐导致气泡跳变；单个任务每完成一步就弹一条推送；已完结的桌面 Antigravity 会话长期卡在「进行中」甚至偶发被 `acp-backend` 关闭回调误标「已中断」。
     - **根因与解法**：
-      - ① `antigravity-transcript.ts` 将 `RUNNING_HYSTERESIS_MS` 提至 `9000ms` 并新增 `INTER_STEP_GRACE_MS = 18000ms` 平滑覆盖步骤切换间隙，同时在转录落定非工具终态 `PLANNER_RESPONSE DONE` 时立即终止宽限并清除过期 `bridgeLiveHints`；
-      - ② `antigravity-backend.ts` 引入 `3.5s` `scheduleConfirmedDone` 静默复核（重查 ACP/Bridge/SQLite/桌面 `GetConversation` 确认彻底静止后再发 `done`）与 `watchDesktopTurnCompletion` 连续 3 次空闲判定，并在 `listSessions()` 中同步权威置位与清除 `row.running`/`cache.running`；
-      - ③ `notify-monitor.ts` 修复 `onExternalEvent` 用 `Date.now()` 拼 `turnKey` 导致去重失效的缺陷，改为 20 秒时间桶并加单会话冷却（`done` 25s / `asking` 15s），客户端 `ShellPage.ets` 单会话通知冷却同步提至 20s、`ChatPage.ets` 增加 `2.4s` 运行态退场防抖并将真实完成态回写列表缓存。
+      - ① **严禁把桌面端运行态回写进 `AcpSessionCache.running`**：`AcpSessionBackend.isRunning(rawId)` 读取的是 `this.sessions.get(rawId)?.running`（专属于 `agy acp` 子进程 `prompt()` 生命周期）；若 `AntigravityBackend.listSessions()` 把桌面 `disk.running`/`bridgeRunning` 回写进 `cache.running`，会导致 `super.isRunning()` 永久返回 `true` 形成死锁，且 `agy acp` 空闲退出时 `onClose` 会将其全部误判为 `interrupted`；
+      - ② **接入桌面 `ConversationService/GetConversation` 权威 `runState` 校验**：桌面在线时，`AntigravityBackend` 的 `listSessions()`（覆盖全部置顶、疑似运行中与前 12 条活跃会话）与 `getMessages()` 直接查询短时缓存（`1.0~1.5s`）的 `GetConversation` 权威状态（`RUN_STATE_RUNNING` / `RUN_STATE_IDLE`）；回报 `RUN_STATE_IDLE` 时立即调用 `clearAntigravityLiveGrace` 与 `bridgeBus.markSessionIdle` 清除残留滞回与 Hook 提示；`bridge-bus.ts` 不再对 `PostInvocation` 续租 45s `running` 态；
+      - ③ `antigravity-transcript.ts` 将 `RUNNING_HYSTERESIS_MS` 提至 `9000ms` 并新增 `18000ms` 步骤切换宽限（终态 `PLANNER_RESPONSE DONE` 立即清理过期 `bridgeLiveHints`）；`antigravity-backend.ts` 引入 `3.5s` `scheduleConfirmedDone` 静默复核与 `watchDesktopTurnCompletion` 连续 3 次空闲判定；`notify-monitor.ts` 修复 `onExternalEvent` 时间戳绕过去重缺陷、增加单会话冷却（`done` 25s / `asking` 15s）、在 `enrichRows` 禁止向运行中会话倒灌旧 `lastTurnStatus` 并在 `observeRows` 同步外部引擎完成态。
 
 19. **Antigravity 底部残留无名 `Antigravity 会话` 孤儿条目坑**
     - **现象**：Antigravity 会话列表底部反复出现若干标题为 `Antigravity 会话` 的测试或已丢失/未标注系统条目。

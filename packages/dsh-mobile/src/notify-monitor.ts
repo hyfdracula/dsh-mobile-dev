@@ -235,6 +235,17 @@ export class NotifyMonitor {
             }
           }
         }
+      } else {
+        // 外部引擎从运行中自然落定为空闲时同步刷新 lastTurnStatus，避免旧状态（如历史 interrupted）滞留
+        const extStopped = prev !== undefined && prev.running && !nowRunning
+        if (extStopped) {
+          const st = (row.lastTurnStatus && row.lastTurnStatus.trim() !== '') ? row.lastTurnStatus.trim() : 'completed'
+          lastTurnStatus = st
+          lastDoneAt = Date.now()
+          lastTurnId = `ext:${st}:${String(Math.floor(Date.now() / 20_000))}`
+        } else if (!nowRunning && row.lastTurnStatus && row.lastTurnStatus.trim() !== '' && lastTurnStatus === '') {
+          lastTurnStatus = row.lastTurnStatus.trim()
+        }
       }
 
       if (nowAsking && !(prev?.asking)) {
@@ -297,12 +308,21 @@ export class NotifyMonitor {
 
   enrichRows<T extends ObservableSessionRow>(rows: T[]): T[] {
     return rows.map((row) => {
+      if (row.running === true) {
+        return row
+      }
       const s = this.tracked.get(row.id)
       if (s === undefined || s.lastTurnId === '') return row
+      // 若外部驱动已给出更新后的完成态且晚于旧记录，优先采信驱动权威结果
+      const fresherBackendStatus =
+        row.lastTurnStatus
+        && row.lastTurnStatus.trim() !== ''
+        && s.lastDoneAt > 0
+        && row.updatedAt > s.lastDoneAt + 3000
       return {
         ...row,
         lastTurnId: s.lastTurnId,
-        lastTurnStatus: s.lastTurnStatus || undefined,
+        lastTurnStatus: (fresherBackendStatus ? row.lastTurnStatus : s.lastTurnStatus) || undefined,
         lastDoneAt: s.lastDoneAt > 0 ? s.lastDoneAt : undefined,
       }
     })

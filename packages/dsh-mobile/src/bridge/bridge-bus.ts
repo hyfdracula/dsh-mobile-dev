@@ -98,7 +98,7 @@ const STOP_EVENTS = new Set([
 
 const LS_ADDR_RE = /^(127\.0\.0\.1|localhost):\d{2,5}$/i
 const APPROVAL_TIMEOUT_MS = 24_000
-const LIVE_HOOK_TTL_MS = 90_000
+const LIVE_HOOK_TTL_MS = 45_000
 const HEARTBEAT_TTL_MS = 12 * 60 * 60 * 1000
 const ABORT_WINDOW_MS = 20_000
 
@@ -416,6 +416,11 @@ export class BridgeBus {
     return st.running
   }
 
+  markSessionIdle(backend: BackendId, rawId: string): void {
+    const key = `${backend}:${rawId}`
+    this.liveSessions.set(key, { running: false, updatedAt: Date.now() })
+  }
+
   getPendingApproval(backend: BackendId, rawId: string): BackendPendingAsk | null {
     return this.pendingApprovals.get(`${backend}:${rawId}`)?.ask ?? null
   }
@@ -539,12 +544,14 @@ export class BridgeBus {
       : (body.toolInput !== undefined ? body.toolInput : body.tool_input)
     const toolArgs = stringifyCompact(rawToolInput, 280)
 
-    const isStop = STOP_EVENTS.has(hookEvent.toLowerCase())
+    const lowerEvent = hookEvent.toLowerCase()
+    const isStop = STOP_EVENTS.has(lowerEvent)
     const sessionKey = `${backend}:${rawId}`
     if (isStop) {
       this.liveSessions.set(sessionKey, { running: false, updatedAt: Date.now() })
       this.clearAbort(backend, rawId)
-    } else if (hookEvent && hookEvent.toLowerCase() !== 'sessionstart') {
+    } else if (hookEvent && lowerEvent !== 'sessionstart' && lowerEvent !== 'postinvocation') {
+      // PostInvocation 在模型单次调用结束后触发（可能是最终答复前的收尾），不再续租 running 避免结束后卡“进行中”
       this.liveSessions.set(sessionKey, { running: true, toolName: toolName || undefined, updatedAt: Date.now() })
     }
 

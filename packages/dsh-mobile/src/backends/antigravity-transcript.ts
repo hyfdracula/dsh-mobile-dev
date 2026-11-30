@@ -77,6 +77,7 @@ export interface AntigravityTranscriptSnapshot {
   model: string
   running: boolean
   phase: 'idle' | 'thinking' | 'tool'
+  terminalSettled?: boolean
   updatedAt: number
   preview: string
 }
@@ -138,9 +139,8 @@ export function setAntigravityBridgeLiveHint(
   bridgeLiveHints.set(rawId, { ...hint, updatedAt: Date.now() })
 }
 
-/** 记录会话被用户主动中断的时刻，立即清除运行中缓存，防止中断后残留「正在思考」态。 */
-export function markAntigravityAborted(rawId: string): void {
-  abortedAtMap.set(rawId, Date.now())
+/** 清除指定会话的 SQLite 滞回宽限与 Bridge 实时运行提示（当桌面 Language Server 明确回报空闲或 Stop 时调用）。 */
+export function clearAntigravityLiveGrace(rawId: string): void {
   bridgeLiveHints.delete(rawId)
   const st = cache.get(rawId)
   if (st) {
@@ -148,6 +148,12 @@ export function markAntigravityAborted(rawId: string): void {
     st.walCacheFromGrace = false
     st.lastRunningTrueAt = 0
   }
+}
+
+/** 记录会话被用户主动中断的时刻，立即清除运行中缓存，防止中断后残留「正在思考」态。 */
+export function markAntigravityAborted(rawId: string): void {
+  abortedAtMap.set(rawId, Date.now())
+  clearAntigravityLiveGrace(rawId)
 }
 
 /** 清除主动中断标记（当用户发起新一轮对话时调用）。 */
@@ -1620,6 +1626,7 @@ export function readAntigravityTranscript(rawId: string): AntigravityTranscriptS
     model: effectiveModel,
     running: effectiveRunning,
     phase: effectiveRunning ? (live.phase === 'idle' && bridgeHint?.toolName ? 'tool' : live.phase) : 'idle',
+    terminalSettled,
     updatedAt: Math.max(state.fileMtimeMs, live.walMtimeMs, state.lastEventTime),
     preview: lastPreviewText(outMessages),
   }
