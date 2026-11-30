@@ -9,7 +9,7 @@ const STORE: string = 'dsh_mobile_outbox';
 const KEY: string = 'rows';
 const FILE_NAME: string = 'outbox.json';
 const MAX_ROWS: number = 40;
-const MAX_BYTES: number = 6 * 1024 * 1024;
+const MAX_BYTES: number = 24 * 1024 * 1024;
 
 export interface StashImage {
   mediaType: string;
@@ -97,15 +97,22 @@ class OutboxStore {
     AppStorage.setOrCreate('outboxVer', this.ver);
   }
 
-  private save(): boolean {
+  private save(keepLatest: boolean = false): boolean {
     while (this.rows.length > MAX_ROWS) {
       this.rows.shift();
     }
     let bytes: number = 0;
-    for (let i = this.rows.length - 1; i >= 0; i--) {
-      bytes += JSON.stringify(this.rows[i]).length;
-      if (bytes > MAX_BYTES) {
+    const latestIdx: number = this.rows.length - 1;
+    for (let i = latestIdx; i >= 0; i--) {
+      const rowSize: number = JSON.stringify(this.rows[i]).length;
+      if (bytes + rowSize > MAX_BYTES) {
+        if (keepLatest && i === latestIdx) {
+          this.rows.pop();
+          return false;
+        }
         this.rows.splice(i, 1);
+      } else {
+        bytes += rowSize;
       }
     }
     const payload: string = JSON.stringify(this.rows);
@@ -154,8 +161,9 @@ class OutboxStore {
       return true;
     }
     this.rows.push({ s: sessionId, text: body, images: images, t: Date.now(), key: key, kind: kind });
+    const ok: boolean = this.save(true);
     this.bump();
-    return this.save();
+    return ok;
   }
 
   mine(sessionId: string): StashItem[] {

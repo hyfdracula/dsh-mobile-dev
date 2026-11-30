@@ -1072,6 +1072,11 @@ export function apply(ctx: any, rawConfig?: Config): void {
       }
     })
   })
+  // 放宽 HTTP keepAliveTimeout（高于 Caddy / Nginx 等反代空闲池回收阈值）并取消总请求超时，
+  // 根治反代复用 Node 默认 5s 半关连接触发随机 HTTP 502 EOF 以及大图上传被误掐断的问题。
+  server.keepAliveTimeout = 65_000
+  server.headersTimeout = 70_000
+  server.requestTimeout = 0
 
   server.on('upgrade', (req, socket, head) => {
     const prefs = pairPrefs()

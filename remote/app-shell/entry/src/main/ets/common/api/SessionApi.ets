@@ -265,8 +265,11 @@ export class SessionApi {
     if (mode === 'steer' || mode === 'queue') {
       body.mode = mode;
     }
+    const serialized: string = JSON.stringify(body);
+    // 附件上传按体积动态放宽读超时（45s ~ 180s），避免移动网络上传多图/文件被 26s 默认超时误杀
+    const extraMs: number = Math.min(180000, Math.max(45000, 45000 + Math.ceil(serialized.length / 80000) * 1000));
     const r: OutboxResp = await t.call<OutboxResp>('/api/sessions/' + encodeURIComponent(id) + '/outbox', 'POST',
-      JSON.stringify(body), idem);
+      serialized, idem, undefined, extraMs);
     return r.parts === undefined ? 0 : r.parts;
   }
 

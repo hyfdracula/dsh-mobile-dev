@@ -542,6 +542,13 @@ export class E2eeClient {
 
         if (resp.code < 200 || resp.code >= 300) {
           lane.reset();
+          if ((resp.code === 502 || resp.code === 503 || resp.code === 504) && attempt === 0 && isIdempotent) {
+            LinkLog.record('E2EE', 'rpc ' + String(resp.code) + ' -> re-handshake & retry');
+            await new Promise<void>((resolve: () => void) => {
+              setTimeout(resolve, 180);
+            });
+            continue;
+          }
           return { fallback: false, status: resp.code, text: resp.text };
         }
 

@@ -202,7 +202,13 @@
     - **现象**：旧版 `BigEditorOverlay` 展开长文输入时用全屏实色遮罩覆盖页面并切换 `.hideTitleBar(this.bigEditOn)`，导致键盘焦点丢失/闪降、光标与输入法组合态中断、附件与排队/插队按钮消失、顶栏跳动；若直接撑高输入框并让 `onAreaChange` 更新 `inputH`/`bottomStackH`，又会触发聊天列表 `listBottomSpacerHeight()` 跳变。
     - **根因与解法**：`ChatPage` 采用**原地液态玻璃展开（`composerExpanded`）**，全程保持同一个 `TextArea` 实例不卸载，仅经 `Motion.std` 贝塞尔动画平滑调整 `constraintSize`（按 `pageH - kbH - topInset` 动态避让顶栏与键盘）并叠放暗化遮罩、顶部拖拽条/字数行数统计/清空/收起头栏；展开态自动切换 `EnterKeyType.NEW_LINE` 防止误触「回车发送」，`onAreaChange` 在 `composerExpanded === true` 时冻结 `inputH`/`bottomStackH` 确保列表零跳变，且 `.hideTitleBar` 不再绑定编辑态；待发送队列编辑保留 `BigEditorOverlay.ets` 但重写为同款悬浮液态玻璃卡并自动聚焦 `TextArea`。
 
-### 5.2 Windows 电脑端网关与多引擎十六大深坑
+19. **发送失败丢失待发文字、大图移动网络超时与 Outbox 静默截断坑（FB-261130-1297）**
+    - **现象**：移动网络下经公网带多张高清原图发消息时，请求在约 26 秒被超时中止（`Operation timeout`），并且用户刚码好的输入框文字全部消失、待重发卡也未出现。
+    - **根因与解法**：
+      - ① `ChatPage.send()` 此前在 `await dispatchOnlineSend(...)` 前就提前清空了 `this.draft` 与 `Drafts`，且 `catch` 分支未还原草稿，转而交给 `Outbox.remember()`；而 `Outbox.ets` 的 `MAX_BYTES` 仅 `6 MiB`，当 10+ MB 带图消息写入时 `Outbox.save()` 静默 `splice` 删掉了刚压入的消息却仍返回 `true`，导致文字与图片双双凭空消失；现改为**仅在服务端明确受理成功后再清空 `this.draft`、`Drafts` 与附件**，发送失败时原样保留输入框文字、待发图片/文件与幂等键并刷新本地草稿箱；同时将 `Outbox.MAX_BYTES` 扩至 `24 MiB` 并禁止静默删掉最新一条；
+      - ② `Images.ets` 此前直接把最高 `12 MiB` 的相册/相机原图裸转 Base64 再套一层 E2EE Base64，体积膨胀至 `11+ MB`；现接入 `@kit.ImageKit` 对大于 `600 KB` 的非 GIF 图片按长边 `2048px` 与 JPEG `84/72` 质量智能压缩（降至 `300~800 KB`）；同时 `SessionApi.sendOutbox` 与 `ApiTransport.rawPostJsonOn`/`once` 按负载体积动态放宽读超时至 `45~180s`，杜绝移动网络上传大图误杀。
+
+### 5.2 Windows 电脑端网关与多引擎十七大深坑
 
 1. **Windows CLI 子进程派生与进程树清理坑**
    - Windows 下 npm 全局命令多为 `.cmd` / `.ps1` 批处理包装，直接 `child_process.spawn('claude', ...)` 会报 `ENOENT` 或 `EINVAL`；所有外部 CLI 必须经 `gateway/src/backends/process-util.ts` 的 `resolveCliCommand` 解析真实入口并经 `spawnCli` 启动，中断或超时回收必须调用 `killProcessTree`（`taskkill /T /F`）清理整棵子进程树。
@@ -274,6 +280,10 @@
     - **根因与解法**：
       - `context-usage.ts` 升级为**四层实时自更新解析体系**：① 会话/引擎原生实测权威值 `explicitWindow`（最高优先级）——对 Antigravity，`antigravity-transcript.ts` 内置零依赖选择性 Protobuf 解析器 `parseGenMetaContextWindow`，按 `db+wal mtime:size` 缓存直读 `conversations/<id>.db` 表 `gen_metadata` 最新行的字段 `3.13.2.22`（`maxContextTokens`，实测 `1,048,576`）与 `3.28`（`model`）；② 运行期各引擎动态目录注册表 `registerModelContextWindow`（已接入 Antigravity `gen_metadata`、OpenCode `/config/providers` `limit.context`、OpenClaw `openclaw.json` `contextWindow`）；③ 每日后台非阻塞静默同步公开模型能力目录 `https://models.dev/api.json` 并原子落盘 `~/.dsh/model-context-cache.json`（24h 节流、6s 超时、无网静默降级）；④ 更新至 2026 主流系列的启发式兜底规则（`gemini-4`/`neon`/`carbon`/`argon`/`hydrogen`/`gemini` -> `1,048,576`，`claude 4.6+/5` -> `1,000,000`，`gpt-5.4+`/`4.1` -> `1,000,000`）加 `usedTokens > win` 阶梯晋升；
       - 鸿蒙端 `Widgets.ets` 的 `PageLoadingState` 移除 `LoadingProgress` 外层的圆盘底色与边框，统一呈现无底色 `32vp` 纯品牌蓝原生加载动效。
+
+17. **Node.js 默认 5 秒 `keepAliveTimeout` 导致反代隧道随机 `HTTP 502 EOF` 坑**
+    - **现象**：网关前置 Caddy / Nginx / frp 反向代理时，常规 `POST /api/e2ee/rpc` 偶发在 `80~400ms` 内返回 `HTTP 502`（反代日志报错 `EOF`），频繁触发客户端 E2EE 重新握手，甚至在发消息瞬间导致投递失败。
+    - **根因与解法**：Node.js `http.Server` 默认 `keepAliveTimeout` 仅 `5000ms`，远低于反代默认连接池空闲存活时间（如 Caddy `120s`）；反代复用超过 5 秒的半关 TCP 连接写入非幂等 `POST` 时立即撞上 `EOF` 并返回 `502`；现于 `gateway/src/index.ts` 显式设置 `server.keepAliveTimeout = 65_000`、`server.headersTimeout = 70_000`、`server.requestTimeout = 0`（反代侧空闲池保持 `< 60s` 即可彻底零 `EOF`），同时客户端 `E2ee.ets` 对携带 `idem` 或 `GET` 的幂等请求遇到瞬时 `502/503/504` 自动重置通道并重握手重试一次，`ApiUtil.ets` 将无体 `502/503/504` 归类为可重试的隧道瞬断提示。
 
 ---
 

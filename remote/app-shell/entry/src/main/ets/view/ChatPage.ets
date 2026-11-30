@@ -98,8 +98,7 @@ import {
   resolveLinkState,
   saveSessionMarkdown,
   stashOfflineSend,
-  toggleSessionPinState,
-  toStashImages
+  toggleSessionPinState
 } from './chat/ChatHelpers';
 import { ChatSearchOverlay } from './chat/ChatSearchOverlay';
 import { ChatStatsSheet } from './chat/ChatStatsSheet';
@@ -1740,7 +1739,6 @@ export struct ChatPage {
     const mode: string = steerNow ? 'steer' : 'queue';
     const idem: string = this.pendingKey !== '' ? this.pendingKey : Api.newIdemKey();
     this.pendingKey = idem;
-    const route: string = (this.pendImgs.length > 0 || this.pendFiles.length > 0) ? 'outbox' : 'send';
     if (!Net.isOnline()) {
       if (!stashOfflineSend(this.param.id, text, this.pendImgs, this.pendFiles, idem)) return;
       this.rescue = Outbox.mine(this.param.id);
@@ -1754,14 +1752,18 @@ export struct ChatPage {
     }
     Haptics.soft();
     this.sending = true;
-    const imgs: ImagePart[] = this.pendImgs;
-    const files: FilePart[] = this.pendFiles;
-    this.draft = '';
-    Drafts.set(this.param.id, '');
+    const imgs: ImagePart[] = this.pendImgs.slice();
+    const files: FilePart[] = this.pendFiles.slice();
+    const sentDraft: string = this.draft;
     try {
       await dispatchOnlineSend(this.api, this.param.id, text, imgs, files, mode, idem, runningNow);
       if (runningNow && !steerNow && imgs.length === 0 && files.length === 0) {
         Toast.ok('已加入待发送队列');
+      }
+      // 仅在服务端明确受理成功后才清空草稿与附件，防止弱网/超时失败导致用户辛辛苦苦码好的文字丢失
+      if (this.draft === sentDraft || this.draft.trim() === text) {
+        this.draft = '';
+        Drafts.set(this.param.id, '');
       }
       Drafts.clearAttachments(this.param.id);
       try {
@@ -1798,14 +1800,20 @@ export struct ChatPage {
     } catch (e) {
       this.err = (e as Error).message;
       this.retryText = text;
-      this.showErrCard('', this.err, Date.now());
-      if (text !== '' || imgs.length > 0) {
-        if (Outbox.remember(this.param.id, text, toStashImages(imgs), idem, route)) {
-          this.rescue = Outbox.mine(this.param.id);
-        } else {
-          Toast.err('消息没能存到手机本地，请检查存储空间后再重试');
-        }
+      // 发送失败时严格保留输入框文字、待发图片/文件与幂等键，同时刷新本地草稿持久化，零丢失可直接点重发
+      if (this.draft.trim() === '' && text !== '') {
+        this.draft = sentDraft !== '' ? sentDraft : text;
       }
+      Drafts.set(this.param.id, this.draft);
+      if (this.pendImgs.length === 0 && imgs.length > 0) {
+        this.pendImgs = imgs;
+      }
+      if (this.pendFiles.length === 0 && files.length > 0) {
+        this.pendFiles = files;
+      }
+      Drafts.setAttachments(this.param.id, this.pendImgs, this.pendFiles);
+      this.showErrCard('', this.err, Date.now());
+      Toast.err('发送失败，文字与附件已保留，可直接重试');
     } finally {
       this.sending = false;
     }

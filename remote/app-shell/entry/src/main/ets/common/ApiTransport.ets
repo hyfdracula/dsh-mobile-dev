@@ -642,7 +642,11 @@ export class ApiTransport {
     const req = http.createHttp();
     const isLanReq: boolean = isLanUrl(base);
     const connectMs: number = isLanReq ? 5000 : 18000;
-    const readMs: number = isLanReq ? Math.max(20000, connectMs + extraReadMs) : (connectMs + extraReadMs);
+    const sizeBoostMs: number = payload.length > 262144
+      ? Math.min(160000, 35000 + Math.ceil(payload.length / 80000) * 1000)
+      : 0;
+    const baseReadMs: number = isLanReq ? Math.max(20000, connectMs + extraReadMs) : (connectMs + extraReadMs);
+    const readMs: number = Math.max(baseReadMs, connectMs + sizeBoostMs);
     try {
       const header: Record<string, string> = {
         'Authorization': 'Bearer ' + this.token,
@@ -731,7 +735,12 @@ export class ApiTransport {
     const req = http.createHttp();
     const isLanReq: boolean = isLanUrl(base);
     const connectMs: number = isLanReq ? 5000 : 18000;
-    const readMs: number = isLanReq ? Math.max(20000, connectMs + extraReadMs) : (connectMs + extraReadMs);
+    const payloadLen: number = payload !== undefined ? payload.length : 0;
+    const sizeBoostMs: number = payloadLen > 262144
+      ? Math.min(160000, 35000 + Math.ceil(payloadLen / 80000) * 1000)
+      : 0;
+    const baseReadMs: number = isLanReq ? Math.max(20000, connectMs + extraReadMs) : (connectMs + extraReadMs);
+    const readMs: number = Math.max(baseReadMs, connectMs + sizeBoostMs);
     try {
       const header: Record<string, string> = {
         'Authorization': 'Bearer ' + this.token,

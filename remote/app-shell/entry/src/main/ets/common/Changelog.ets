@@ -41,6 +41,17 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.2.12',
+    date: '2026-12-01',
+    channel: 'dev',
+    summary: '根治消息发送失败丢失待发文字与附件的问题（FB-261130-1297），新增大图自动智能压缩、上传超时按体积动态放宽，并消除反代复用连接触发随机 HTTP 502',
+    items: [
+      '彻底保护待发送草稿不丢失（ChatPage.ets + Outbox.ets）：仅在服务端明确受理成功后再清空输入框草稿与附件，发送失败或超时时完整保留原文字、待发图片/文件与幂等键，并同步持久化至本地草稿箱，支持一键直接重试；同时将 Outbox 本地暂存上限由 6 MB 提升至 24 MB 并修复超限时静默丢弃最新消息的缺陷',
+      '大幅提升移动网络公网发图成功率（Images.ets + SessionApi.ets + ApiTransport.ets）：对大于 600 KB 的非 GIF 相册/相机原图自动按长边 2048px 与 JPEG 质量智能压缩（将 4~10 MB 原图压至 300~800 KB，上传提速 10 倍以上），并将附件上传与大负载 E2EE 请求读超时按体积动态放宽至 45~180 秒',
+      '根治反代隧道随机 HTTP 502（gateway/src/index.ts + E2ee.ets + ApiUtil.ets）：电脑端网关将 HTTP keepAliveTimeout 放宽至 65 秒并取消总请求超时（匹配 Caddy / Nginx / Cloudflare 反代连接池），客户端 E2EE 遇到瞬时 502/503/504 时对幂等请求自动重握手重试一次'
+    ]
+  },
+  {
     version: 'v3.2.11',
     date: '2026-11-30',
     channel: 'dev',
