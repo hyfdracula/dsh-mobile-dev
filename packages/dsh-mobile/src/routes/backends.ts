@@ -107,10 +107,17 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
       at: it.at,
       index: idx,
       images: it.images.length > 0
-        ? it.images.map((im, i) => ({
-            mediaType: im.mime || 'image/jpeg',
-            name: im.name || `image-${String(i + 1)}`,
-          }))
+        ? it.images.map((im, i) => {
+            const mediaType = im.mime || 'image/jpeg'
+            const thumb = i < 4 && im.data && im.data.length <= 220_000
+              ? `data:${mediaType};base64,${im.data}`
+              : undefined
+            return {
+              mediaType,
+              name: im.name || `image-${String(i + 1)}`,
+              ...(thumb ? { thumb } : {}),
+            }
+          })
         : undefined,
     }))
   }
@@ -775,7 +782,7 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
 
     if (sub === 'messages' && method === 'GET') {
       const limitRaw = Number(url.searchParams.get('limit') ?? '50')
-      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 200) : 50
+      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 500) : 50
       const sinceRaw = url.searchParams.get('since')
       const since = sinceRaw !== null && sinceRaw !== '' ? Number(sinceRaw) : NaN
       const beforeRaw = url.searchParams.get('before')

@@ -1001,25 +1001,61 @@ export struct SessionList {
 
   @Builder
   private swipeActions(r: SessionRow) {
-    Row() {
+    Row({ space: 8 }) {
       if (!this.archivedView) {
-        Text(r.pinned === true ? '取消置顶' : '置顶')
-          .fontSize(Tokens.fsBody).fontColor(Tokens.accentInk)
-          .width(60).height(56).textAlign(TextAlign.Center)
-          .borderRadius(Tokens.rMd).backgroundColor(Tokens.accentStrong)
-          .margin({ right: 8 })
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-          .onClick(() => { void this.doPin(r); })
-      }
-      Text(this.archivedView ? '恢复' : '归档')
-        .fontSize(Tokens.fsBody).fontColor(Tokens.accentInk)
-        .width(60).height(56).textAlign(TextAlign.Center)
-        .borderRadius(Tokens.rMd)
-        .backgroundColor(this.archivedView ? Tokens.accentStrong : Tokens.err)
+        Column({ space: 5 }) {
+          SymbolGlyph($r('sys.symbol.pin_fill'))
+            .fontSize(17)
+            .fontColor(['#FFFFFF'])
+            .rotate({ angle: r.pinned === true ? 45 : 0 })
+          Text(r.pinned === true ? '取消置顶' : '置顶')
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .maxLines(1)
+        }
+        .width(68)
+        .height(74)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .borderRadius(Tokens.rRow)
+        .backgroundColor(Tokens.accent)
+        .border({ width: 0.5, color: '#33FFFFFF' })
+        .shadow({ radius: 10, color: Tokens.accentGlow, offsetY: 2 })
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-        .onClick(() => { void this.doArchiveOrRestore(r, this.archivedView); })
+        .onClick(() => {
+          Haptics.pinFly();
+          void this.doPin(r);
+        })
+      }
+
+      Column({ space: 5 }) {
+        SymbolGlyph(this.archivedView ? $r('sys.symbol.arrow_clockwise') : $r('sys.symbol.externaldrive_fill'))
+          .fontSize(17)
+          .fontColor(['#FFFFFF'])
+        Text(this.archivedView ? '恢复' : '归档')
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#FFFFFF')
+          .maxLines(1)
+      }
+      .width(68)
+      .height(74)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+      .borderRadius(Tokens.rRow)
+      .backgroundColor(this.archivedView ? Tokens.accentStrong : Tokens.err)
+      .border({ width: 0.5, color: '#33FFFFFF' })
+      .shadow({ radius: 10, color: this.archivedView ? Tokens.accentGlow : '#40D4380D', offsetY: 2 })
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+      .onClick(() => {
+        Haptics.swipeTick();
+        void this.doArchiveOrRestore(r, this.archivedView);
+      })
     }
-    .height(60).alignItems(VerticalAlign.Center).padding({ left: 8 })
+    .height('100%')
+    .alignItems(VerticalAlign.Center)
+    .padding({ left: 10, right: 2 })
   }
 
   @Builder

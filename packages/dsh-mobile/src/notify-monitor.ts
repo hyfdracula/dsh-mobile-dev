@@ -82,6 +82,7 @@ export class NotifyMonitor {
   private readonly deps: NotifyMonitorDeps
   private readonly tracked = new Map<string, TrackedSession>()
   private readonly dedupe = new Map<string, number>()
+  private readonly lastPushBySession = new Map<string, number>()
   private readonly gatewayStartedAt = Date.now()
   private baselined = false
   private polling = false
@@ -116,6 +117,7 @@ export class NotifyMonitor {
     this.deps.backendRegistry.setNotifyListener(null)
     this.tracked.clear()
     this.dedupe.clear()
+    this.lastPushBySession.clear()
   }
 
   updatePresence(online: boolean, activeSessionId: string): void {
@@ -258,7 +260,8 @@ export class NotifyMonitor {
     const title = ev.title || prev?.title || '会话'
     if (ev.kind === 'done') {
       const status = ev.status || 'completed'
-      const turnKey = `ext:${status}:${String(Date.now())}`
+      const bucket = Math.floor(Date.now() / 20_000)
+      const turnKey = `ext:${status}:${String(bucket)}`
       this.setTracked(ev.sessionId, {
         running: false,
         asking: prev?.asking ?? false,
@@ -336,6 +339,20 @@ export class NotifyMonitor {
   ): Promise<void> {
     if (!this.markDedupe(`${event}:${sessionId}:${dedupeKey}`)) {
       return
+    }
+    // 同一会话按事件类型强制冷却（done 25s / asking 15s），防止多步任务或双通路重复触发多条推送
+    const sessionCooldownMs = event === 'done' ? 25_000 : 15_000
+    const sessionKey = `${event}:${sessionId}`
+    const nowMs = Date.now()
+    const lastSent = this.lastPushBySession.get(sessionKey) ?? 0
+    if (nowMs - lastSent < sessionCooldownMs) {
+      return
+    }
+    this.lastPushBySession.set(sessionKey, nowMs)
+    while (this.lastPushBySession.size > MAX_DEDUPE) {
+      const oldest = this.lastPushBySession.keys().next().value
+      if (oldest === undefined) break
+      this.lastPushBySession.delete(oldest)
     }
     const targets = pushTargets().filter((t) => t.enabled)
     if (targets.length === 0) return

@@ -1,36 +1,190 @@
-import {
-  DualEdgeFlowLightWithMaskParam,
-  HdsSceneController,
-  HdsSceneType,
-  HdsVisualComponent,
-  hdsEffect
-} from '@kit.UIDesignKit';
-import { Motion } from '../../common/Motion';
-
-export const AI_FLOW_VARIANT_COUNT: number = 5;
-
 /**
- * 为每次 AI 待回复流式轮次切换不同风格的水波/流光变体（0..4），保证相邻两次绝不重复。
+ * 底部输入框专属 AI 思考流光特效引擎（5 种多色方案 × 5 种液态动效 = 25 种组合）：
+ * - 全量采用 ArkUI 原生 GPU 合成渐变与变换动画，彻底根除 HDS 着色器偶发纯色糊屏与残影 Bug；
+ * - 5 种精选多色方案（极光蓝青 / 暮光紫罗兰 / 琥珀日落 / 翡翠流萤 / 樱粉极昼），深浅色自动校准透光度；
+ * - 5 种截然不同的流体动效（双边游弋极光 / 同心水波涟漪 / 斜向焦散流光 / 潮汐呼吸光晕 / 双轨环绕追光）；
+ * - 每次 AI 思考轮次切换时同时错开配色与动效，确保连续两次绝不重复相同配色或相同动效。
  */
-export function pickNextAiFlowVariant(prev: number): number {
-  if (prev < 0 || prev >= AI_FLOW_VARIANT_COUNT) {
-    return 0;
-  }
-  const cur: number = prev % AI_FLOW_VARIANT_COUNT;
-  const step: number = 1 + (Date.now() % (AI_FLOW_VARIANT_COUNT - 1));
-  return (cur + step) % AI_FLOW_VARIANT_COUNT;
+
+export const AI_FLOW_PALETTE_COUNT: number = 5;
+export const AI_FLOW_MOTION_COUNT: number = 5;
+export const AI_FLOW_VARIANT_COUNT: number = AI_FLOW_PALETTE_COUNT * AI_FLOW_MOTION_COUNT;
+
+interface GlowPalette {
+  /** 主光核 6 位 RGB hex（不含 #） */
+  c1: string;
+  /** 过渡辉光 6 位 RGB hex */
+  c2: string;
+  /** 边缘折射 6 位 RGB hex */
+  c3: string;
 }
 
+const DARK_PALETTES: GlowPalette[] = [
+  { c1: '4E8BFF', c2: '22D3EE', c3: '818CF8' }, // 0: 极光蓝青 Aurora Ocean
+  { c1: '9B6BFF', c2: 'F472B6', c3: '6366F1' }, // 1: 暮光紫罗兰 Twilight Nebula
+  { c1: 'FB923C', c2: 'FBBF24', c3: 'FB7185' }, // 2: 琥珀日落 Amber Sunset
+  { c1: '34D399', c2: '2DD4BF', c3: '60A5FA' }, // 3: 翡翠流萤 Emerald Mint
+  { c1: 'FB7185', c2: 'C084FC', c3: '38BDF8' }  // 4: 樱粉极昼 Sakura Prism
+];
+
+const LIGHT_PALETTES: GlowPalette[] = [
+  { c1: '2563EB', c2: '06B6D4', c3: '4F46E5' }, // 0: 极光蓝青 Aurora Ocean
+  { c1: '7C3AED', c2: 'DB2777', c3: '4F46E5' }, // 1: 暮光紫罗兰 Twilight Nebula
+  { c1: 'EA580C', c2: 'D97706', c3: 'E11D48' }, // 2: 琥珀日落 Amber Sunset
+  { c1: '059669', c2: '0D9488', c3: '2563EB' }, // 3: 翡翠流萤 Emerald Mint
+  { c1: 'E11D48', c2: '9333EA', c3: '0284C7' }  // 4: 樱粉极昼 Sakura Prism
+];
+
+function argb(alphaHex: string, rgbHex: string): string {
+  return '#' + alphaHex + rgbHex;
+}
+
+function paletteOf(idx: number, dark: boolean): GlowPalette {
+  const safe: number = ((idx % AI_FLOW_PALETTE_COUNT) + AI_FLOW_PALETTE_COUNT) % AI_FLOW_PALETTE_COUNT;
+  return dark ? DARK_PALETTES[safe] : LIGHT_PALETTES[safe];
+}
+
+/**
+ * 在 0..24 的 25 种组合中为下一轮 AI 思考挑选新特效：
+ * 保证新配色与上一轮不同、新动效也与上一轮不同，形成丰富不重样的视觉体验。
+ */
+export function pickNextAiFlowVariant(prev: number): number {
+  const seed: number = Date.now();
+  if (prev < 0 || prev >= AI_FLOW_VARIANT_COUNT) {
+    return seed % AI_FLOW_VARIANT_COUNT;
+  }
+  const prevP: number = Math.floor(prev / AI_FLOW_MOTION_COUNT) % AI_FLOW_PALETTE_COUNT;
+  const prevM: number = prev % AI_FLOW_MOTION_COUNT;
+  const stepP: number = 1 + (seed % (AI_FLOW_PALETTE_COUNT - 1));
+  const stepM: number = 1 + (Math.floor(seed / 7) % (AI_FLOW_MOTION_COUNT - 1));
+  const nextP: number = (prevP + stepP) % AI_FLOW_PALETTE_COUNT;
+  const nextM: number = (prevM + stepM) % AI_FLOW_MOTION_COUNT;
+  return nextP * AI_FLOW_MOTION_COUNT + nextM;
+}
+
+// ---------- 动效 0：双边游弋极光（对角双光球沿边框交错游弋） ----------
+@Component
+struct DualEdgeDriftFx {
+  @Prop paletteIdx: number = 0;
+  @Prop themeDark: boolean = true;
+  @State private driftPhase: number = 0;
+  private timer: number = -1;
+
+  aboutToDisappear(): void {
+    if (this.timer >= 0) {
+      clearTimeout(this.timer);
+      this.timer = -1;
+    }
+  }
+
+  private startAnim(): void {
+    this.driftPhase = 0;
+    if (this.timer >= 0) {
+      clearTimeout(this.timer);
+    }
+    this.timer = setTimeout(() => {
+      this.timer = -1;
+      try {
+        this.getUIContext().animateTo({
+          duration: 3100,
+          iterations: -1,
+          curve: Curve.EaseInOut,
+          playMode: PlayMode.Alternate
+        }, () => {
+          this.driftPhase = 1;
+        });
+      } catch (_e) {}
+    }, 16);
+  }
+
+  build() {
+    Stack() {
+      // 柔和顶底边光晕
+      Row()
+        .width('100%')
+        .height('100%')
+        .linearGradient({
+          angle: 135,
+          colors: this.themeDark
+            ? [
+                [argb('26', paletteOf(this.paletteIdx, true).c1), 0.0],
+                [argb('0A', paletteOf(this.paletteIdx, true).c2), 0.5],
+                [argb('24', paletteOf(this.paletteIdx, true).c3), 1.0]
+              ]
+            : [
+                [argb('1C', paletteOf(this.paletteIdx, false).c1), 0.0],
+                [argb('08', paletteOf(this.paletteIdx, false).c2), 0.5],
+                [argb('1A', paletteOf(this.paletteIdx, false).c3), 1.0]
+              ]
+        })
+        .hitTestBehavior(HitTestMode.None)
+
+      // 左上 -> 右上 游弋光团
+      Row()
+        .width(210)
+        .height(140)
+        .position({ x: this.driftPhase > 0.5 ? '52%' : '-8%', y: '-22%' })
+        .radialGradient({
+          center: ['50%', '50%'],
+          radius: 105,
+          colors: this.themeDark
+            ? [
+                [argb('54', paletteOf(this.paletteIdx, true).c1), 0.0],
+                [argb('26', paletteOf(this.paletteIdx, true).c2), 0.55],
+                [argb('00', paletteOf(this.paletteIdx, true).c2), 1.0]
+              ]
+            : [
+                [argb('3E', paletteOf(this.paletteIdx, false).c1), 0.0],
+                [argb('1C', paletteOf(this.paletteIdx, false).c2), 0.55],
+                [argb('00', paletteOf(this.paletteIdx, false).c2), 1.0]
+              ]
+        })
+        .hitTestBehavior(HitTestMode.None)
+
+      // 右下 -> 左下 逆向游弋光团
+      Row()
+        .width(210)
+        .height(140)
+        .position({ x: this.driftPhase > 0.5 ? '-6%' : '50%', y: '34%' })
+        .radialGradient({
+          center: ['50%', '50%'],
+          radius: 105,
+          colors: this.themeDark
+            ? [
+                [argb('52', paletteOf(this.paletteIdx, true).c2), 0.0],
+                [argb('26', paletteOf(this.paletteIdx, true).c3), 0.55],
+                [argb('00', paletteOf(this.paletteIdx, true).c3), 1.0]
+              ]
+            : [
+                [argb('3A', paletteOf(this.paletteIdx, false).c2), 0.0],
+                [argb('1C', paletteOf(this.paletteIdx, false).c3), 0.55],
+                [argb('00', paletteOf(this.paletteIdx, false).c3), 1.0]
+              ]
+        })
+        .hitTestBehavior(HitTestMode.None)
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.None)
+    .onAppear(() => {
+      this.startAnim();
+    })
+  }
+}
+
+// ---------- 动效 1：同心水波涟漪（三组错拍水环交叠扩散） ----------
 @Component
 struct RippleRing {
   @Prop startDelayMs: number = 0;
   @Prop cx: string = '50%';
   @Prop cy: string = '50%';
+  @Prop paletteIdx: number = 0;
+  @Prop ringSlot: number = 0;
   @Prop themeDark: boolean = true;
 
   @State private armed: boolean = false;
   @State private ringScale: number = 0.14;
-  @State private ringOp: number = 0.58;
+  @State private ringOp: number = 0.62;
   private startTimer: number = -1;
   private animTimer: number = -1;
 
@@ -58,7 +212,7 @@ struct RippleRing {
 
   private beginExpand(): void {
     this.ringScale = 0.14;
-    this.ringOp = 0.58;
+    this.ringOp = 0.62;
     if (this.animTimer >= 0) {
       clearTimeout(this.animTimer);
     }
@@ -66,16 +220,30 @@ struct RippleRing {
       this.animTimer = -1;
       try {
         this.getUIContext().animateTo({
-          duration: 2700,
+          duration: 2600,
           iterations: -1,
           curve: Curve.EaseOut,
           playMode: PlayMode.Normal
         }, () => {
-          this.ringScale = 2.35;
+          this.ringScale = 2.4;
           this.ringOp = 0;
         });
       } catch (_e) {}
     }, 16);
+  }
+
+  private primaryHex(): string {
+    const p: GlowPalette = paletteOf(this.paletteIdx, this.themeDark);
+    if (this.ringSlot === 1) return p.c2;
+    if (this.ringSlot === 2) return p.c3;
+    return p.c1;
+  }
+
+  private secondaryHex(): string {
+    const p: GlowPalette = paletteOf(this.paletteIdx, this.themeDark);
+    if (this.ringSlot === 1) return p.c3;
+    if (this.ringSlot === 2) return p.c1;
+    return p.c2;
   }
 
   build() {
@@ -93,18 +261,18 @@ struct RippleRing {
           radius: 95,
           colors: this.themeDark
             ? [
-                ['#005B8CFF', 0.0],
-                ['#005B8CFF', 0.54],
-                ['#265B8CFF', 0.72],
-                ['#5445D9F8', 0.84],
-                ['#0045D9F8', 1.0]
+                [argb('00', this.primaryHex()), 0.0],
+                [argb('00', this.primaryHex()), 0.52],
+                [argb('2E', this.primaryHex()), 0.72],
+                [argb('58', this.secondaryHex()), 0.85],
+                [argb('00', this.secondaryHex()), 1.0]
               ]
             : [
-                ['#003B6EF6', 0.0],
-                ['#003B6EF6', 0.54],
-                ['#1F2F6BFF', 0.72],
-                ['#4238B6FF', 0.84],
-                ['#0038B6FF', 1.0]
+                [argb('00', this.primaryHex()), 0.0],
+                [argb('00', this.primaryHex()), 0.52],
+                [argb('22', this.primaryHex()), 0.72],
+                [argb('44', this.secondaryHex()), 0.85],
+                [argb('00', this.secondaryHex()), 1.0]
               ]
         })
         .hitTestBehavior(HitTestMode.None)
@@ -116,8 +284,8 @@ struct RippleRing {
 }
 
 @Component
-struct ConcentricRippleOverlay {
-  @Prop radius: number = 18;
+struct ConcentricRippleFx {
+  @Prop paletteIdx: number = 0;
   @Prop themeDark: boolean = true;
 
   build() {
@@ -127,84 +295,38 @@ struct ConcentricRippleOverlay {
         .height('100%')
         .radialGradient({
           center: ['48%', '52%'],
-          radius: 170,
+          radius: 175,
           colors: this.themeDark
-            ? [['#243B6EF6', 0.0], ['#1245D9F8', 0.45], ['#003B6EF6', 1.0]]
-            : [['#1A2F6BFF', 0.0], ['#0F38B6FF', 0.45], ['#002F6BFF', 1.0]]
+            ? [
+                [argb('24', paletteOf(this.paletteIdx, true).c1), 0.0],
+                [argb('14', paletteOf(this.paletteIdx, true).c2), 0.48],
+                [argb('00', paletteOf(this.paletteIdx, true).c3), 1.0]
+              ]
+            : [
+                [argb('1A', paletteOf(this.paletteIdx, false).c1), 0.0],
+                [argb('10', paletteOf(this.paletteIdx, false).c2), 0.48],
+                [argb('00', paletteOf(this.paletteIdx, false).c3), 1.0]
+              ]
         })
         .hitTestBehavior(HitTestMode.None)
 
-      RippleRing({ startDelayMs: 0, cx: '34%', cy: '56%', themeDark: this.themeDark })
-      RippleRing({ startDelayMs: 900, cx: '64%', cy: '44%', themeDark: this.themeDark })
-      RippleRing({ startDelayMs: 1800, cx: '50%', cy: '52%', themeDark: this.themeDark })
+      RippleRing({ startDelayMs: 0, cx: '30%', cy: '56%', paletteIdx: this.paletteIdx, ringSlot: 0, themeDark: this.themeDark })
+      RippleRing({ startDelayMs: 860, cx: '68%', cy: '42%', paletteIdx: this.paletteIdx, ringSlot: 1, themeDark: this.themeDark })
+      RippleRing({ startDelayMs: 1720, cx: '48%', cy: '50%', paletteIdx: this.paletteIdx, ringSlot: 2, themeDark: this.themeDark })
     }
     .width('100%')
     .height('100%')
-    .borderRadius(this.radius)
-    .clip(true)
     .hitTestBehavior(HitTestMode.None)
   }
 }
 
+// ---------- 动效 2：斜向焦散流光带（双条错向柔和折射光带） ----------
 @Component
-struct OrbitBreathingWash {
-  @Prop radius: number = 18;
+struct DiagonalCausticFx {
+  @Prop paletteIdx: number = 0;
   @Prop themeDark: boolean = true;
-  @State private washOp: number = 0.16;
-  private animTimer: number = -1;
-
-  aboutToDisappear(): void {
-    if (this.animTimer >= 0) {
-      clearTimeout(this.animTimer);
-      this.animTimer = -1;
-    }
-  }
-
-  private startBreath(): void {
-    this.washOp = 0.16;
-    if (this.animTimer >= 0) {
-      clearTimeout(this.animTimer);
-    }
-    this.animTimer = setTimeout(() => {
-      this.animTimer = -1;
-      try {
-        this.getUIContext().animateTo({
-          duration: 2100,
-          iterations: -1,
-          curve: Curve.EaseInOut,
-          playMode: PlayMode.Alternate
-        }, () => {
-          this.washOp = 0.42;
-        });
-      } catch (_e) {}
-    }, 16);
-  }
-
-  build() {
-    Row()
-      .width('100%')
-      .height('100%')
-      .borderRadius(this.radius)
-      .opacity(this.washOp)
-      .radialGradient({
-        center: ['72%', '35%'],
-        radius: 190,
-        colors: this.themeDark
-          ? [['#4D5B8CFF', 0.0], ['#2645D9F8', 0.52], ['#003B6EF6', 1.0]]
-          : [['#382F6BFF', 0.0], ['#1E38B6FF', 0.52], ['#002F6BFF', 1.0]]
-      })
-      .hitTestBehavior(HitTestMode.None)
-      .onAppear(() => {
-        this.startBreath();
-      })
-  }
-}
-
-@Component
-struct DiagonalCausticRibbon {
-  @Prop radius: number = 18;
-  @Prop themeDark: boolean = true;
-  @State private glideX: number = -220;
+  @State private glideA: number = -220;
+  @State private glideB: number = 220;
   private animTimer: number = -1;
 
   aboutToDisappear(): void {
@@ -215,7 +337,8 @@ struct DiagonalCausticRibbon {
   }
 
   private startGlide(): void {
-    this.glideX = -220;
+    this.glideA = -220;
+    this.glideB = 220;
     if (this.animTimer >= 0) {
       clearTimeout(this.animTimer);
     }
@@ -223,12 +346,13 @@ struct DiagonalCausticRibbon {
       this.animTimer = -1;
       try {
         this.getUIContext().animateTo({
-          duration: 2800,
+          duration: 2700,
           iterations: -1,
           curve: Curve.EaseInOut,
           playMode: PlayMode.Alternate
         }, () => {
-          this.glideX = 240;
+          this.glideA = 230;
+          this.glideB = -210;
         });
       } catch (_e) {}
     }, 16);
@@ -237,355 +361,301 @@ struct DiagonalCausticRibbon {
   build() {
     Stack() {
       Row()
-        .width(200)
-        .height('160%')
-        .translate({ x: this.glideX, y: -18 })
-        .rotate({ angle: 16 })
+        .width(210)
+        .height('170%')
+        .translate({ x: this.glideA, y: -20 })
+        .rotate({ angle: 18 })
         .linearGradient({
           angle: 110,
           colors: this.themeDark
             ? [
-                ['#005B8CFF', 0.0],
-                ['#1F5B8CFF', 0.32],
-                ['#4745D9F8', 0.52],
-                ['#1C94B8FF', 0.72],
-                ['#0045D9F8', 1.0]
+                [argb('00', paletteOf(this.paletteIdx, true).c1), 0.0],
+                [argb('26', paletteOf(this.paletteIdx, true).c1), 0.3],
+                [argb('52', paletteOf(this.paletteIdx, true).c2), 0.52],
+                [argb('22', paletteOf(this.paletteIdx, true).c3), 0.74],
+                [argb('00', paletteOf(this.paletteIdx, true).c3), 1.0]
               ]
             : [
-                ['#002F6BFF', 0.0],
-                ['#182F6BFF', 0.32],
-                ['#3838B6FF', 0.52],
-                ['#1A6366F1', 0.72],
-                ['#0038B6FF', 1.0]
+                [argb('00', paletteOf(this.paletteIdx, false).c1), 0.0],
+                [argb('1C', paletteOf(this.paletteIdx, false).c1), 0.3],
+                [argb('3E', paletteOf(this.paletteIdx, false).c2), 0.52],
+                [argb('1C', paletteOf(this.paletteIdx, false).c3), 0.74],
+                [argb('00', paletteOf(this.paletteIdx, false).c3), 1.0]
               ]
         })
         .hitTestBehavior(HitTestMode.None)
-        .onAppear(() => {
-          this.startGlide();
+
+      Row()
+        .width(150)
+        .height('170%')
+        .translate({ x: this.glideB, y: -14 })
+        .rotate({ angle: -15 })
+        .linearGradient({
+          angle: 80,
+          colors: this.themeDark
+            ? [
+                [argb('00', paletteOf(this.paletteIdx, true).c3), 0.0],
+                [argb('34', paletteOf(this.paletteIdx, true).c3), 0.5],
+                [argb('00', paletteOf(this.paletteIdx, true).c1), 1.0]
+              ]
+            : [
+                [argb('00', paletteOf(this.paletteIdx, false).c3), 0.0],
+                [argb('28', paletteOf(this.paletteIdx, false).c3), 0.5],
+                [argb('00', paletteOf(this.paletteIdx, false).c1), 1.0]
+              ]
         })
+        .hitTestBehavior(HitTestMode.None)
     }
     .width('100%')
     .height('100%')
-    .borderRadius(this.radius)
-    .clip(true)
+    .hitTestBehavior(HitTestMode.None)
+    .onAppear(() => {
+      this.startGlide();
+    })
+  }
+}
+
+// ---------- 动效 3：潮汐呼吸光晕（三源错拍液态呼吸） ----------
+@Component
+struct TidalBreathNode {
+  @Prop delayMs: number = 0;
+  @Prop cx: string = '50%';
+  @Prop cy: string = '50%';
+  @Prop colorHex: string = '4E8BFF';
+  @Prop themeDark: boolean = true;
+  @State private op: number = 0.14;
+  @State private sc: number = 0.86;
+  private startTimer: number = -1;
+
+  aboutToDisappear(): void {
+    if (this.startTimer >= 0) {
+      clearTimeout(this.startTimer);
+      this.startTimer = -1;
+    }
+  }
+
+  private startBreath(): void {
+    this.op = 0.14;
+    this.sc = 0.86;
+    if (this.startTimer >= 0) {
+      clearTimeout(this.startTimer);
+    }
+    this.startTimer = setTimeout(() => {
+      this.startTimer = -1;
+      try {
+        this.getUIContext().animateTo({
+          duration: 2100,
+          iterations: -1,
+          curve: Curve.EaseInOut,
+          playMode: PlayMode.Alternate
+        }, () => {
+          this.op = this.themeDark ? 0.62 : 0.48;
+          this.sc = 1.24;
+        });
+      } catch (_e) {}
+    }, this.delayMs + 16);
+  }
+
+  build() {
+    Row()
+      .width(210)
+      .height(150)
+      .position({ x: this.cx, y: this.cy })
+      .translate({ x: -105, y: -75 })
+      .scale({ x: this.sc, y: this.sc })
+      .opacity(this.op)
+      .radialGradient({
+        center: ['50%', '50%'],
+        radius: 105,
+        colors: [
+          [argb('68', this.colorHex), 0.0],
+          [argb('26', this.colorHex), 0.54],
+          [argb('00', this.colorHex), 1.0]
+        ]
+      })
+      .hitTestBehavior(HitTestMode.None)
+      .onAppear(() => {
+        this.startBreath();
+      })
+  }
+}
+
+@Component
+struct TidalBreathingFx {
+  @Prop paletteIdx: number = 0;
+  @Prop themeDark: boolean = true;
+
+  build() {
+    Stack() {
+      TidalBreathNode({
+        delayMs: 0,
+        cx: '20%',
+        cy: '48%',
+        colorHex: paletteOf(this.paletteIdx, this.themeDark).c1,
+        themeDark: this.themeDark
+      })
+      TidalBreathNode({
+        delayMs: 700,
+        cx: '52%',
+        cy: '52%',
+        colorHex: paletteOf(this.paletteIdx, this.themeDark).c2,
+        themeDark: this.themeDark
+      })
+      TidalBreathNode({
+        delayMs: 1400,
+        cx: '82%',
+        cy: '46%',
+        colorHex: paletteOf(this.paletteIdx, this.themeDark).c3,
+        themeDark: this.themeDark
+      })
+    }
+    .width('100%')
+    .height('100%')
     .hitTestBehavior(HitTestMode.None)
   }
 }
 
-/**
- * 仅在底部输入框挂载的 5 种同风格液态玻璃水波/流光视效：
- * - 0 (`dual_split`): HdsVisualComponent 对称蓝青双边流光 + 柔光蒙层
- * - 1 (`uv_aurora_tide`): GPU UV_BACKGROUND_FLOW_LIGHT 液态潮汐漫波
- * - 2 (`orbit_chase`): DUAL_EDGE_FLOW_LIGHT 环绕追光涡纹 + 呼吸光晕
- * - 3 (`concentric_ripple`): 同心水波纹涟漪扩散（兼作非 HDS 设备静默优雅降级）
- * - 4 (`diagonal_caustic`): 逆向斜弧边缘流光 + 斜向水光折射带
- */
+// ---------- 动效 4：双轨环绕追光（双彗星弧沿卡片周界旋转追逐 + 顶底棱光） ----------
+@Component
+struct DualOrbitChaseFx {
+  @Prop paletteIdx: number = 0;
+  @Prop themeDark: boolean = true;
+  @State private angleDeg: number = 0;
+  private animTimer: number = -1;
+
+  aboutToDisappear(): void {
+    if (this.animTimer >= 0) {
+      clearTimeout(this.animTimer);
+      this.animTimer = -1;
+    }
+  }
+
+  private startSpin(): void {
+    this.angleDeg = 0;
+    if (this.animTimer >= 0) {
+      clearTimeout(this.animTimer);
+    }
+    this.animTimer = setTimeout(() => {
+      this.animTimer = -1;
+      try {
+        this.getUIContext().animateTo({
+          duration: 3600,
+          iterations: -1,
+          curve: Curve.Linear,
+          playMode: PlayMode.Normal
+        }, () => {
+          this.angleDeg = 360;
+        });
+      } catch (_e) {}
+    }, 16);
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Center }) {
+      // 环绕旋转主双色光盘（仅边缘透光，中央镂空避免糊文字）
+      Stack() {
+        Row()
+          .width(190)
+          .height(190)
+          .position({ x: '0%', y: '18%' })
+          .radialGradient({
+            center: ['50%', '50%'],
+            radius: 95,
+            colors: this.themeDark
+              ? [
+                  [argb('58', paletteOf(this.paletteIdx, true).c1), 0.0],
+                  [argb('24', paletteOf(this.paletteIdx, true).c2), 0.56],
+                  [argb('00', paletteOf(this.paletteIdx, true).c2), 1.0]
+                ]
+              : [
+                  [argb('42', paletteOf(this.paletteIdx, false).c1), 0.0],
+                  [argb('1C', paletteOf(this.paletteIdx, false).c2), 0.56],
+                  [argb('00', paletteOf(this.paletteIdx, false).c2), 1.0]
+                ]
+          })
+          .hitTestBehavior(HitTestMode.None)
+
+        Row()
+          .width(190)
+          .height(190)
+          .position({ x: '52%', y: '48%' })
+          .radialGradient({
+            center: ['50%', '50%'],
+            radius: 95,
+            colors: this.themeDark
+              ? [
+                  [argb('56', paletteOf(this.paletteIdx, true).c3), 0.0],
+                  [argb('22', paletteOf(this.paletteIdx, true).c2), 0.56],
+                  [argb('00', paletteOf(this.paletteIdx, true).c2), 1.0]
+                ]
+              : [
+                  [argb('3E', paletteOf(this.paletteIdx, false).c3), 0.0],
+                  [argb('1A', paletteOf(this.paletteIdx, false).c2), 0.56],
+                  [argb('00', paletteOf(this.paletteIdx, false).c2), 1.0]
+                ]
+          })
+          .hitTestBehavior(HitTestMode.None)
+      }
+      .width(380)
+      .height(380)
+      .rotate({ angle: this.angleDeg })
+      .hitTestBehavior(HitTestMode.None)
+
+      // 细腻双色高光边框
+      Row()
+        .width('100%')
+        .height('100%')
+        .border({
+          width: 1.2,
+          color: argb(this.themeDark ? '58' : '44', paletteOf(this.paletteIdx, this.themeDark).c2)
+        })
+        .hitTestBehavior(HitTestMode.None)
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.None)
+    .onAppear(() => {
+      this.startSpin();
+    })
+  }
+}
+
 @Component
 export struct AiFlowGlow {
   @Prop radius: number = 18;
-  @Prop glowOpacity: number = 0.62;
-  @Prop @Watch('onVariantChange') variant: number = 0;
-  @StorageLink('themeDark') @Watch('onThemeChange') themeDark: boolean = true;
+  @Prop glowOpacity: number = 0.72;
+  @Prop variant: number = 0;
+  @StorageLink('themeDark') themeDark: boolean = true;
 
-  private sceneCtrl: HdsSceneController = new HdsSceneController();
-  private shaderCtrl: hdsEffect.ShaderEffectController = new hdsEffect.ShaderEffectController();
-  private sceneStarted: boolean = false;
-  private shaderActive: boolean = false;
-  private cachedShaderFx: VisualEffect | undefined = undefined;
-  private cachedFxKey: string = '';
-
-  private effectiveVariant(): number {
-    if (!Motion.hdsVisualReady()) {
-      return 3;
-    }
-    const raw: number = Math.floor(this.variant);
-    return ((raw % AI_FLOW_VARIANT_COUNT) + AI_FLOW_VARIANT_COUNT) % AI_FLOW_VARIANT_COUNT;
+  private paletteIdx(): number {
+    const safe: number = ((Math.floor(this.variant) % AI_FLOW_VARIANT_COUNT) + AI_FLOW_VARIANT_COUNT) % AI_FLOW_VARIANT_COUNT;
+    return Math.floor(safe / AI_FLOW_MOTION_COUNT) % AI_FLOW_PALETTE_COUNT;
   }
 
-  private frameRate(): hdsEffect.ExpectedFrameRateRange {
-    const range: hdsEffect.ExpectedFrameRateRange = {
-      expected: hdsEffect.FrameRateType.FRAME_RATE_30,
-      min: hdsEffect.FrameRateType.FRAME_RATE_15,
-      max: hdsEffect.FrameRateType.FRAME_RATE_60
-    };
-    return range;
-  }
-
-  private buildSceneParams(): DualEdgeFlowLightWithMaskParam {
-    const maskColors: Array<ResourceColor> = this.themeDark
-      ? ['#1A3B6EF6', '#1438D9F5']
-      : ['#143B6EF6', '#1038B6FF'];
-    const first: hdsEffect.EdgeFlowLightParam = {
-      startPos: 0,
-      endPos: 0.5,
-      color: this.themeDark ? '#5B8CFF' : '#3B6EF6'
-    };
-    const second: hdsEffect.EdgeFlowLightParam = {
-      startPos: 0,
-      endPos: -0.5,
-      color: this.themeDark ? '#45D9F8' : '#38B6FF'
-    };
-    const params: DualEdgeFlowLightWithMaskParam = {
-      backgroundMaskColors: maskColors,
-      firstEdgeFlowLight: first,
-      secondEdgeFlowLight: second
-    };
-    return params;
-  }
-
-  private buildShaderEffect(v: number): VisualEffect {
-    const key: string = String(v) + '_' + (this.themeDark ? 'dark' : 'light');
-    if (this.cachedShaderFx !== undefined && this.cachedFxKey === key) {
-      return this.cachedShaderFx;
-    }
-    this.cachedFxKey = key;
-
-    if (v === 1) {
-      const uvParam: hdsEffect.UVFlowLightColorParam = {
-        colorSource: this.themeDark
-          ? ['#243B6EF6', '#1C38D9F5', '#1A6366F1', '#1C2DD4BF']
-          : ['#1E2F6BFF', '#1A38B6FF', '#166366F1', '#1806B6D4'],
-        colorTarget: this.themeDark
-          ? ['#1C38D9F5', '#226366F1', '#1C2DD4BF', '#245B8CFF']
-          : ['#1A38B6FF', '#1C6366F1', '#1806B6D4', '#1E2F6BFF']
-      };
-      const anim: hdsEffect.AnimationParams = {
-        duration: 4200,
-        iterations: -1,
-        curve: Curve.EaseInOut,
-        autoPlay: true,
-        expectedFrameRateRange: this.frameRate()
-      };
-      const cfg: hdsEffect.ShaderEffectParams = {
-        effectType: hdsEffect.EffectType.UV_BACKGROUND_FLOW_LIGHT,
-        animation: anim,
-        controller: this.shaderCtrl,
-        params: uvParam
-      };
-      this.cachedShaderFx = new hdsEffect.HdsEffectBuilder().shaderEffect(cfg).buildEffect();
-      return this.cachedShaderFx;
-    }
-
-    if (v === 2) {
-      const orbitParam: hdsEffect.DualEdgeFlowLightParam = {
-        firstEdgeFlowLight: {
-          startPos: 0.0,
-          endPos: 1.0,
-          color: this.themeDark ? '#6EA3FF' : '#2F6BFF'
-        },
-        secondEdgeFlowLight: {
-          startPos: 0.5,
-          endPos: 1.5,
-          color: this.themeDark ? '#52E5FF' : '#22B8CF'
-        }
-      };
-      const anim: hdsEffect.AnimationParams = {
-        duration: 3200,
-        iterations: -1,
-        curve: Curve.Linear,
-        autoPlay: true,
-        expectedFrameRateRange: this.frameRate()
-      };
-      const cfg: hdsEffect.ShaderEffectParams = {
-        effectType: hdsEffect.EffectType.DUAL_EDGE_FLOW_LIGHT,
-        animation: anim,
-        controller: this.shaderCtrl,
-        params: orbitParam
-      };
-      this.cachedShaderFx = new hdsEffect.HdsEffectBuilder().shaderEffect(cfg).buildEffect();
-      return this.cachedShaderFx;
-    }
-
-    const diagParam: hdsEffect.DualEdgeFlowLightParam = {
-      firstEdgeFlowLight: {
-        startPos: 0.25,
-        endPos: 0.85,
-        color: this.themeDark ? '#5B8CFF' : '#2F6BFF'
-      },
-      secondEdgeFlowLight: {
-        startPos: -0.25,
-        endPos: -0.85,
-        color: this.themeDark ? '#38D9F5' : '#06B6D4'
-      }
-    };
-    const anim: hdsEffect.AnimationParams = {
-      duration: 3600,
-      iterations: -1,
-      curve: Curve.EaseInOut,
-      autoPlay: true,
-      expectedFrameRateRange: this.frameRate()
-    };
-    const cfg: hdsEffect.ShaderEffectParams = {
-      effectType: hdsEffect.EffectType.DUAL_EDGE_FLOW_LIGHT,
-      animation: anim,
-      controller: this.shaderCtrl,
-      params: diagParam
-    };
-    this.cachedShaderFx = new hdsEffect.HdsEffectBuilder().shaderEffect(cfg).buildEffect();
-    return this.cachedShaderFx;
-  }
-
-  private applySceneParams(): void {
-    if (!Motion.hdsVisualReady()) {
-      return;
-    }
-    try {
-      this.sceneCtrl.setSceneParams(this.buildSceneParams());
-    } catch (_e) {}
-  }
-
-  private stopScene(): void {
-    if (this.sceneStarted) {
-      this.sceneStarted = false;
-      try {
-        this.sceneCtrl.stop();
-      } catch (_e) {}
-    }
-  }
-
-  private stopShader(): void {
-    if (this.shaderActive) {
-      this.shaderActive = false;
-      try {
-        this.shaderCtrl.stop();
-      } catch (_e) {}
-    }
-  }
-
-  private syncParams(): void {
-    this.cachedFxKey = '';
-    const v: number = this.effectiveVariant();
-    if (v === 0) {
-      this.applySceneParams();
-    } else if (v === 1 || v === 2 || v === 4) {
-      this.buildShaderEffect(v);
-    }
-  }
-
-  private onVariantChange(): void {
-    this.stopScene();
-    this.stopShader();
-    this.syncParams();
-  }
-
-  private onThemeChange(): void {
-    this.syncParams();
-  }
-
-  aboutToAppear(): void {
-    this.syncParams();
-  }
-
-  aboutToDisappear(): void {
-    this.stopScene();
-    this.stopShader();
+  private motionIdx(): number {
+    const safe: number = ((Math.floor(this.variant) % AI_FLOW_VARIANT_COUNT) + AI_FLOW_VARIANT_COUNT) % AI_FLOW_VARIANT_COUNT;
+    return safe % AI_FLOW_MOTION_COUNT;
   }
 
   build() {
     Stack() {
-      if (this.effectiveVariant() === 0) {
-        HdsVisualComponent()
-          .scene(
-            HdsSceneType.DUAL_EDGE_FLOW_LIGHT_WITH_BACKGROUND_MASK,
-            this.sceneCtrl,
-            undefined,
-            this.frameRate()
-          )
-          .width('100%')
-          .height('100%')
-          .borderRadius(this.radius)
-          .clip(true)
-          .opacity(this.glowOpacity)
-          .hitTestBehavior(HitTestMode.None)
-          .onAppear(() => {
-            this.applySceneParams();
-            if (!this.sceneStarted) {
-              this.sceneStarted = true;
-              try {
-                this.sceneCtrl.start();
-              } catch (_e) {}
-            }
-          })
-          .onDisAppear(() => {
-            this.stopScene();
-          })
-      } else if (this.effectiveVariant() === 1) {
-        Stack()
-          .width('100%')
-          .height('100%')
-          .borderRadius(this.radius)
-          .clip(true)
-          .opacity(this.glowOpacity * 0.9)
-          .visualEffect(this.buildShaderEffect(1))
-          .hitTestBehavior(HitTestMode.None)
-          .onAppear(() => {
-            this.shaderActive = true;
-          })
-          .onDisAppear(() => {
-            this.stopShader();
-          })
-      } else if (this.effectiveVariant() === 2) {
-        Stack() {
-          OrbitBreathingWash({ radius: this.radius, themeDark: this.themeDark })
-          Stack()
-            .width('100%')
-            .height('100%')
-            .borderRadius(this.radius)
-            .clip(true)
-            .visualEffect(this.buildShaderEffect(2))
-            .hitTestBehavior(HitTestMode.None)
-            .onAppear(() => {
-              this.shaderActive = true;
-            })
-            .onDisAppear(() => {
-              this.stopShader();
-            })
-        }
-        .width('100%')
-        .height('100%')
-        .borderRadius(this.radius)
-        .clip(true)
-        .opacity(this.glowOpacity)
-        .hitTestBehavior(HitTestMode.None)
-      } else if (this.effectiveVariant() === 3) {
-        Stack() {
-          ConcentricRippleOverlay({ radius: this.radius, themeDark: this.themeDark })
-        }
-        .width('100%')
-        .height('100%')
-        .borderRadius(this.radius)
-        .clip(true)
-        .opacity(this.glowOpacity)
-        .hitTestBehavior(HitTestMode.None)
+      if (this.motionIdx() === 0) {
+        DualEdgeDriftFx({ paletteIdx: this.paletteIdx(), themeDark: this.themeDark })
+      } else if (this.motionIdx() === 1) {
+        ConcentricRippleFx({ paletteIdx: this.paletteIdx(), themeDark: this.themeDark })
+      } else if (this.motionIdx() === 2) {
+        DiagonalCausticFx({ paletteIdx: this.paletteIdx(), themeDark: this.themeDark })
+      } else if (this.motionIdx() === 3) {
+        TidalBreathingFx({ paletteIdx: this.paletteIdx(), themeDark: this.themeDark })
       } else {
-        Stack() {
-          DiagonalCausticRibbon({ radius: this.radius, themeDark: this.themeDark })
-          Stack()
-            .width('100%')
-            .height('100%')
-            .borderRadius(this.radius)
-            .clip(true)
-            .visualEffect(this.buildShaderEffect(4))
-            .hitTestBehavior(HitTestMode.None)
-            .onAppear(() => {
-              this.shaderActive = true;
-            })
-            .onDisAppear(() => {
-              this.stopShader();
-            })
-        }
-        .width('100%')
-        .height('100%')
-        .borderRadius(this.radius)
-        .clip(true)
-        .opacity(this.glowOpacity)
-        .hitTestBehavior(HitTestMode.None)
+        DualOrbitChaseFx({ paletteIdx: this.paletteIdx(), themeDark: this.themeDark })
       }
     }
     .width('100%')
     .height('100%')
     .borderRadius(this.radius)
     .clip(true)
+    .opacity(this.glowOpacity)
     .hitTestBehavior(HitTestMode.None)
   }
 }

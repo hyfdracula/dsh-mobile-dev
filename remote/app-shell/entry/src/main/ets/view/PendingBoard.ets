@@ -11,6 +11,8 @@ export interface PendRow {
   title: string;
   sub: string;
   thumb: string;
+  thumbs?: string[];
+  imageCount?: number;
 }
 
 /**
@@ -28,6 +30,7 @@ export struct PendingBoard {
   onRemove: (r: PendRow) => void = () => {};
   onMove: (from: number, to: number) => void = () => {};
   onHeight: (h: number) => void = () => {};
+  onPreviewImage: (url: string) => void = () => {};
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = true;
@@ -141,11 +144,65 @@ export struct PendingBoard {
     return first;
   }
 
+  private totalImageCount(): number {
+    let n: number = 0;
+    for (let i = 0; i < this.rows.length; i++) {
+      const cnt: number = this.rows[i].imageCount !== undefined ? (this.rows[i].imageCount as number) : 0;
+      n += cnt;
+    }
+    return n;
+  }
+
+  private firstCollapsedThumbs(): string[] {
+    const out: string[] = [];
+    for (let i = 0; i < this.rows.length && out.length < 3; i++) {
+      const list: string[] | undefined = this.rows[i].thumbs;
+      if (list !== undefined && list.length > 0) {
+        for (let k = 0; k < list.length && out.length < 3; k++) {
+          if (list[k] !== '') {
+            out.push(list[k]);
+          }
+        }
+      } else if (this.rows[i].thumb !== '') {
+        out.push(this.rows[i].thumb);
+      }
+    }
+    return out;
+  }
+
+  private rowHasThumbs(r: PendRow): boolean {
+    if (r.thumbs !== undefined && r.thumbs.length > 0) {
+      return true;
+    }
+    return r.thumb !== '';
+  }
+
+  private thumbsOf(r: PendRow): string[] {
+    if (r.thumbs !== undefined && r.thumbs.length > 0) {
+      return r.thumbs;
+    }
+    if (r.thumb !== '') {
+      return [r.thumb];
+    }
+    return [];
+  }
+
+  private imageCountOf(r: PendRow): number {
+    const c: number = r.imageCount !== undefined ? (r.imageCount as number) : 0;
+    if (c > 0) {
+      return c;
+    }
+    return this.thumbsOf(r).length;
+  }
+
   private listHeight(): number {
-    const rowH: number = 44;
-    const rawH: number = Math.min(this.rows.length, 4) * rowH + 10;
-    if (this.cardH > rowH) {
-      return Math.min(rawH, this.cardH);
+    let rawH: number = 10;
+    const lim: number = Math.min(this.rows.length, 4);
+    for (let i = 0; i < lim; i++) {
+      rawH += this.rowHasThumbs(this.rows[i]) ? 84 : 46;
+    }
+    if (this.cardH > 50) {
+      return Math.min(rawH, Math.max(this.cardH, 168));
     }
     return rawH;
   }
@@ -174,92 +231,152 @@ export struct PendingBoard {
 
   @Builder
   rowView(r: PendRow) {
-    Row({ space: 6 }) {
-      Text('≡')
-        .fontSize(14)
-        .fontColor(Tokens.dim2)
-        .width(16)
-        .textAlign(TextAlign.Center)
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        Text('≡')
+          .fontSize(14)
+          .fontColor(Tokens.dim2)
+          .width(16)
+          .textAlign(TextAlign.Center)
 
-      if (r.kind !== 'queue') {
-        SymbolGlyph($r('sys.symbol.doc_text_fill'))
-          .fontSize(13)
-          .fontColor([Tokens.dim])
-      }
-
-      Column({ space: 1 }) {
-        Text(r.title)
-          .fontSize(Tokens.fsFoot)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.fg)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (r.sub !== '') {
-          Text(r.sub)
-            .fontSize(10.5)
-            .fontColor(Tokens.dim2)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-      }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start)
-
-      if (r.kind === 'queue') {
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.square_and_pencil'))
+        if (r.kind !== 'queue') {
+          SymbolGlyph($r('sys.symbol.doc_text_fill'))
             .fontSize(13)
             .fontColor([Tokens.dim])
+        }
+
+        Column({ space: 2 }) {
+          Row({ space: 6 }) {
+            Text(r.title)
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .flexShrink(1)
+            if (this.imageCountOf(r) > 0) {
+              Row({ space: 3 }) {
+                SymbolGlyph($r('sys.symbol.picture'))
+                  .fontSize(10.5)
+                  .fontColor([Tokens.accent])
+                Text(String(this.imageCountOf(r)) + ' 张图')
+                  .fontSize(10)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accent)
+              }
+              .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accentSoft)
+              .flexShrink(0)
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          if (r.sub !== '') {
+            Text(r.sub)
+              .fontSize(10.5)
+              .fontColor(Tokens.dim2)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        if (r.kind === 'queue') {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.square_and_pencil'))
+              .fontSize(13)
+              .fontColor([Tokens.dim])
+          }
+          .width(26)
+          .height(26)
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Mat.subCardBg(this.hdsOn))
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+          .accessibilityText('编辑')
+          .onClick(() => {
+            Haptics.tap();
+            this.onEdit(r);
+          })
+
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.paperplane_fill'))
+              .fontSize(12)
+              .fontColor([Tokens.accent])
+          }
+          .width(26)
+          .height(26)
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accentSoft)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+          .accessibilityText('立即发送')
+          .onClick(() => {
+            Haptics.sendPop();
+            this.onFire(r);
+          })
+        }
+
+        Stack({ alignContent: Alignment.Center }) {
+          Image($r('app.media.ic_close'))
+            .width(11)
+            .height(11)
+            .fillColor(Tokens.dim)
+            .objectFit(ImageFit.Contain)
         }
         .width(26)
         .height(26)
         .borderRadius(Tokens.rPill)
         .backgroundColor(Mat.subCardBg(this.hdsOn))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-        .accessibilityText('编辑')
+        .accessibilityText('移除')
         .onClick(() => {
           Haptics.tap();
-          this.onEdit(r);
+          this.onRemove(r);
         })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
 
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.paperplane_fill'))
-            .fontSize(12)
-            .fontColor([Tokens.accent])
+      if (this.thumbsOf(r).length > 0) {
+        Scroll() {
+          Row({ space: 6 }) {
+            ForEach(this.thumbsOf(r), (src: string, tIdx: number) => {
+              Image(src)
+                .width(36)
+                .height(36)
+                .borderRadius(Tokens.rSm)
+                .objectFit(ImageFit.Cover)
+                .border({ width: 0.5, color: Tokens.line })
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tap();
+                  this.onPreviewImage(src);
+                })
+            }, (src: string, tIdx: number) => r.key + '_th_' + String(tIdx) + '_' + String(src.length))
+            if (this.imageCountOf(r) > this.thumbsOf(r).length) {
+              Text('+' + String(this.imageCountOf(r) - this.thumbsOf(r).length))
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+                .width(36)
+                .height(36)
+                .textAlign(TextAlign.Center)
+                .borderRadius(Tokens.rSm)
+                .backgroundColor(Tokens.accentSoft)
+            }
+          }
+          .alignItems(VerticalAlign.Center)
         }
-        .width(26)
-        .height(26)
-        .borderRadius(Tokens.rPill)
-        .backgroundColor(Tokens.accentSoft)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-        .accessibilityText('立即发送')
-        .onClick(() => {
-          Haptics.tap();
-          this.onFire(r);
-        })
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .width('100%')
+        .padding({ left: 22 })
       }
-
-      Stack({ alignContent: Alignment.Center }) {
-        Image($r('app.media.ic_close'))
-          .width(11)
-          .height(11)
-          .fillColor(Tokens.dim)
-          .objectFit(ImageFit.Contain)
-      }
-      .width(26)
-      .height(26)
-      .borderRadius(Tokens.rPill)
-      .backgroundColor(Mat.subCardBg(this.hdsOn))
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-      .accessibilityText('移除')
-      .onClick(() => {
-        Haptics.tap();
-        this.onRemove(r);
-      })
     }
     .width('100%')
-    .height(40)
-    .padding({ left: 8, right: 6 })
+    .padding({ left: 8, right: 6, top: 7, bottom: 7 })
     .borderRadius(Tokens.rMd)
     .backgroundColor(this.hdsOn
       ? (this.themeDark ? '#26FFFFFF' : '#B8FFFFFF')
@@ -270,7 +387,7 @@ export struct PendingBoard {
         ? (this.themeDark ? '#26FFFFFF' : '#CCF0F4FA')
         : Tokens.lineSoft
     })
-    .alignItems(VerticalAlign.Center)
+    .alignItems(HorizontalAlign.Start)
   }
 
   build() {
@@ -337,12 +454,34 @@ export struct PendingBoard {
         .scale({ x: this.badgePulse ? 1.08 : 1, y: this.badgePulse ? 1.08 : 1 })
 
         if (!this.expanded) {
+          if (this.firstCollapsedThumbs().length > 0) {
+            Row({ space: 3 }) {
+              ForEach(this.firstCollapsedThumbs(), (src: string, idx: number) => {
+                Image(src)
+                  .width(22)
+                  .height(22)
+                  .borderRadius(5)
+                  .objectFit(ImageFit.Cover)
+                  .border({ width: 0.5, color: Tokens.line })
+              }, (src: string, idx: number) => 'cth_' + String(idx) + '_' + String(src.length))
+            }
+            .alignItems(VerticalAlign.Center)
+          }
           Text(this.previewText())
             .fontSize(Tokens.fsFoot)
             .fontColor(Tokens.fg)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
+          if (this.totalImageCount() > 0) {
+            Text(String(this.totalImageCount()) + '图')
+              .fontSize(10.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accent)
+              .backgroundColor(Tokens.accentSoft)
+              .borderRadius(Tokens.rPill)
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+          }
         } else {
           Blank()
         }

@@ -276,6 +276,7 @@ struct Index {
     if (!fromBg) {
       AppStorage.setOrCreate('fgProbe', Date.now());
     }
+    Unread.syncBadgeNow();
   }
 
   onPageHide(): void {
@@ -283,6 +284,7 @@ struct Index {
     AppStorage.setOrCreate('appFg', false);
     LinkLog.record('APP', 'bg');
     this.stopPresence(true);
+    Unread.syncBadgeNow();
   }
 
   /**

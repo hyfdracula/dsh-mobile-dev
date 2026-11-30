@@ -41,6 +41,18 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.2.13',
+    date: '2026-12-01',
+    channel: 'dev',
+    summary: '全量体验深度打磨：新增「消息地图」、25 种多色流光特效、按会话缓存管理与整段历史离线下载，根治气泡底栏跳变、点击蓝绿甜甜圈光效、无名会话残留与桌面角标不消问题',
+    items: [
+      '聊天流光与交互精修（AiFlowGlow.ets + ChatPage.ets + ChatComposerWidgets.ets）：重制 5 种精选多色方案 × 5 种液态动效 = 25 种纯 GPU 思考流光（根除纯色糊屏与残影）；彻底消除输入框与附带面板按压蓝绿甜甜圈点光源；修复导图后最下气泡与输入框之间多余 74vp 空白；长草稿重进自动定位末行；发送中按钮升级为三点轮回浮动波浪；顶部模型胶囊独立呈现不截断的推理强度微标',
+      '消息阅读、消息地图与待发图片（MessageMapSheet.ets + ChatBubbleItem.ets + TrajectoryCard.ets + PendingBoard.ets）：右上角菜单新增「消息地图」（支持搜索、总数统计、当前位置蓝条标识、轻点跳转与长按管理）；记忆每条会话退出前的浏览位置；自己发送的超长消息默认折叠；思考过程展开后正文默认折叠按需点开；气泡耗时支持「X小时X分X秒」格式；待发送队列完整展示已附图片缩略图与张数',
+      '会话列表、通知与离线缓存闭环（antigravity-backend.ts + notify-monitor.ts + Unread.ets + Notifier.ets + StoragePage.ets）：彻底剔除非用户创建的无名 CLI 测试会话；前后端双重稳态防抖根治任务运行中气泡底栏反复跳变、单任务触发多条步级通知及「进行中/已完成」状态滞后；未读圆点改为红点并重做左滑卡片双按钮；修剪废弃主机作用域并在前后台严格串行校准系统桌面角标归零；大幅扩容本地消息缓存（300 会话 / 3000 条），支持存储空间逐条查看删除与单会话全量历史下载',
+      '设置与触感细节升级（ConnectPanel.ets + PresetsPage.ets + SettingsPage.ets + Haptics.ets）：精简「连接与设备」重复配对入口；美化「预设与权限」并将选中与提示由绿改蓝；切换至设置页时标题改为由右侧滑入；细化发送、展开、地图跳转、左滑与切栏等多种线性马达触感反馈'
+    ]
+  },
+  {
     version: 'v3.2.12',
     date: '2026-12-01',
     channel: 'dev',

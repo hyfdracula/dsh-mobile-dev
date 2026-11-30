@@ -98,7 +98,7 @@
 - **设置与二级管理页**：统一采用**独立单条圆角卡片**（圆角 `Tokens.rRow = 16vp`、行间距 `space: 9vp`、`Mat.rowShadow`、**严禁组内画 `Divider` 分割线**）。设置根页与所有管理子页行首图标统一使用基于 HarmonyOS 原生 `SymbolGlyph` 的 `CardIcon`（`24x24vp` 槽位、`22vp` 实心纯品牌蓝字形、无彩色底块、距卡左内边距 `16vp` 对齐）；所有子页（预设与权限、插件管理、自动化任务、电脑完整控制台、存储空间、智能体引擎、反馈工单及扩展视图）的整页加载态、后台刷新态、空态徽章及顶栏刷新钮统一收口至 `Widgets.ets` 的 `PageLoadingState`（54vp 柔光圆环 + 28vp `LoadingProgress`）、`InlineLoadingPill`、`EmptyState(useSymbol: true)` 与 `Chrome.ets` 的 `arrow_clockwise` 原生矢量图标（含 `rightBusy` 统一加载反馈）。
 - **选择器交互**：多选一配置项（深浅模式、交互动效、字号、连接策略等）一律使用锚点悬浮下拉卡 `PopupPicker`，不再使用横向分段滑块。
 - **路由层级**：普通二级/三级页面一律接入原生 `Navigation` + `HdsNavDestination` 右推路由；仅「隐私政策 / 用户协议 / 开源许可」与「外网访问配置向导」保留为底部悬浮阅读卡。
-- **对话流气泡与原地长文展开输入**：短用户消息按内容自适应短气泡，长消息自动换行；气泡正文保持纯净中性色（不把普通正文染成蓝色）；AI 流光 `AiFlowGlow`（5 套同色系水波纹变体按轮次轮换）**仅挂载在底部输入框上**，思考气泡 `TypingBubble` 不叠加流光；宽屏/折叠屏对话流与输入区统一居中限宽 `760vp`；聊天输入框点击展开时在原地平滑撑开为液态玻璃长文编辑卡（保留同一 `TextArea` 实例、键盘焦点、附件与发送工具栏），不切全屏也不隐藏顶栏。
+- **对话流气泡与原地长文展开输入**：短用户消息按内容自适应短气泡，长消息默认折叠（超过 12 行或 340 字显示半透明展开/收起按钮）；气泡正文保持纯净中性色（不把普通正文染成蓝色）；气泡完成耗时统一格式化为 `X小时X分X秒`；展开 `TrajectoryCard` 思考过程卡片时默认折叠长篇思考正文并保留独立展开按钮；顶栏 `HeaderTitleCapsule` 将推理强度（`Extra`/`High`/`Med`/`Low`）拆分为独立 `flexShrink(0)` 胶囊防止被长模型名截断；聊天 `···` 菜单内置「消息地图」（`MessageMapSheet`，搜索 + 总条数 + 交替缩略气泡 + 当前阅读位置蓝条 + 轻点跳转/长按管理）与「下载全部历史缓存」；AI 流光 `AiFlowGlow`（**5 套多色配色方案 × 5 种纯 ArkUI GPU 流体动效 = 25 种组合**，仅在 `running === true` 期间激活并按轮次切换不同配色与不同动效）**仅挂载在底部输入框上**，输入框及附加浮层已彻底移除 `pointLight`/`pressShadow` 甜甜圈点击光环；宽屏/折叠屏对话流与输入区统一居中限宽 `760vp`；聊天输入框点击展开时在原地平滑撑开为液态玻璃长文编辑卡（保留同一 `TextArea` 实例、键盘焦点、附件与发送工具栏），长文草稿重进自动置底光标并记忆各会话滚动阅读位置；会话列表未读圆点统一为醒目红色，左滑操作采用圆角浮卡按钮，「设置」根页切入时标题自右侧横扫进入。
 
 ---
 
@@ -121,7 +121,7 @@
 
 ## 5. 血泪避坑录（必读）
 
-### 5.1 HarmonyOS 6 / ArkTS 十八大深坑
+### 5.1 HarmonyOS 6 / ArkTS 二十三大深坑
 
 1. **`systemMaterial(ImmersiveMaterial)` 作用域白名单坑**
    - **现象**：在普通 `Column` / `Stack` / 自定义浮层上调用 `.systemMaterial(...)` 完全无模糊、变成透明底或死黑块。
@@ -208,7 +208,25 @@
       - ① `ChatPage.send()` 此前在 `await dispatchOnlineSend(...)` 前就提前清空了 `this.draft` 与 `Drafts`，且 `catch` 分支未还原草稿，转而交给 `Outbox.remember()`；而 `Outbox.ets` 的 `MAX_BYTES` 仅 `6 MiB`，当 10+ MB 带图消息写入时 `Outbox.save()` 静默 `splice` 删掉了刚压入的消息却仍返回 `true`，导致文字与图片双双凭空消失；现改为**仅在服务端明确受理成功后再清空 `this.draft`、`Drafts` 与附件**，发送失败时原样保留输入框文字、待发图片/文件与幂等键并刷新本地草稿箱；同时将 `Outbox.MAX_BYTES` 扩至 `24 MiB` 并禁止静默删掉最新一条；
       - ② `Images.ets` 此前直接把最高 `12 MiB` 的相册/相机原图裸转 Base64 再套一层 E2EE Base64，体积膨胀至 `11+ MB`；现接入 `@kit.ImageKit` 对大于 `600 KB` 的非 GIF 图片按长边 `2048px` 与 JPEG `84/72` 质量智能压缩（降至 `300~800 KB`）；同时 `SessionApi.sendOutbox` 与 `ApiTransport.rawPostJsonOn`/`once` 按负载体积动态放宽读超时至 `45~180s`，杜绝移动网络上传大图误杀。
 
-### 5.2 Windows 电脑端网关与多引擎十七大深坑
+20. **HDS `AiFlowGlow` 实色覆屏与输入框 `pointLight`/`pressShadow` 蓝绿甜甜圈光环坑**
+    - **现象**：旧版基于 `HdsVisualComponent` 着色器的思考流光在部分帧出现整块蓝色实色覆屏并在发送图片瞬间误触发；点击输入框及其上方弹出的附加面板时，底层浮现偏移的蓝绿甜甜圈光环。
+    - **根因与解法**：彻底重写 `AiFlowGlow.ets` 为纯 ArkUI GPU 渲染的 **5 套多色配色方案 × 5 种流体动效 = 25 种组合**（每次思考轮次同步切换不同配色与不同动效），且 `ChatPage.isComposerFlowActive()` 严格收紧为仅在 `this.running === true` 期间开启（发送/上传中展示三点波浪 `SendingDotsWave` 替代静态符号）；同时彻底移除 `ChatPage.ets` 中的 `.pointLight`/`.pressShadow(BLEND_GRADIENT)` 与按压径向叠层。
+
+21. **聊天输入框附带图片底部留白翻倍与长草稿重进置顶坑**
+    - **现象**：打字时导入图片后，最下方消息气泡与输入框上沿之间多出约 `74vp` 空白；输入长文草稿退出再重进对话，输入框停留在第一行而非末尾。
+    - **根因与解法**：`ChatPage.restingDockHeight()` 此前在已包含图片预览条的实测 `inputH` 上又额外叠加了 `if (this.pendImgs.length > 0) h += 74`，删除重复累加即可使末条气泡与静息态一致贴合；为 `TextArea` 绑定 `TextAreaController`（`draftAreaCtrl`），在恢复草稿与聚焦时调用 `caretPosition(draft.length)` 自动滚动置底；同步在 `Drafts.ets` 持久化按会话 `ScrollBookmark`，记忆用户上滑阅读位置并在重进时恢复（离开前在底部才自动滚底）。
+
+22. **桌面角标红点残留（孤儿作用域 + 取消通知异步竞态）与状态栏图标显示机制坑**
+    - **现象**：收到推送后手动点击应用图标进入聊天页，通知栏卡片已清除，退出回桌面却仍残留应用角标红点；部分真机收到远程推送时顶部状态栏不显示通知图标。
+    - **根因与解法**：
+      - ① 多机重配或清理旧配对后，旧 `scope` 的未读 ID 滞留在持久化 `Unread.set` 中，导致回写桌面角标时 `Unread.set.size > 0`；且 `Notifier.cancelSession` 未 `await` ANS 撤回完成就并行 `setBadgeNumber(0)` 易被系统后到状态覆盖。现由 `Unread.pruneOrphanScopes()` 清理孤儿条目并仅按活跃作用域汇总角标，`Notifier.cancelSession`/`cancelAll` 改为串行 `await cancel -> syncBadge`，`Index.onPageShow/onPageHide` 调用 `Unread.syncBadgeNow()` -> `Notifier.reconcileBadge()` 兜底归零；
+      - ② 客户端在 `Notifier.ets` 注册 `SOCIAL_COMMUNICATION` + `SERVICE_INFORMATION` 渠道并设 `isAlertOnce: false`（新增 `inspectSocialSlotLevel()` 诊断）；但 HarmonyOS 远程 Push Kit 能否在状态栏常亮图标，还强依赖华为 AGC 后台审批通过 `WORK`/`IM` 自分类权益并在生产关闭 `HW_PUSH_TEST_MODE`（测试态或未获权益时系统可能降级静默收纳）。
+
+23. **聊天全量离线缓存、单会话清理与消息地图独立 `bindSheet` 锚点坑**
+    - **现象**：旧版快照缓存容量偏小、无法查看或按单条对话删除缓存，且缺少大对话快速导航工具。
+    - **根因与解法**：`Cache.ets` 扩容至 `KEEP = 300` 会话、`MAX_MSGS = 3000` 常规消息与 `MAX_FULL_MSGS = 12000` 完整离线缓存，并落盘 `title`/`backend`/`fullCached` 元数据；`StoragePage.ets` 新增「按会话管理缓存」展示每条对话的引擎、离线标记、消息数与体积并支持单条删除；`ChatPage.ets` 顶栏菜单新增「下载全部历史缓存」（自动向前分页拉满）与「消息地图」（`MessageMapSheet.ets`，必须挂载在独立 `0x0` `Row` 的 `.bindSheet` 锚点上防链式覆盖）。
+
+### 5.2 Windows 电脑端网关与多引擎二十大深坑
 
 1. **Windows CLI 子进程派生与进程树清理坑**
    - Windows 下 npm 全局命令多为 `.cmd` / `.ps1` 批处理包装，直接 `child_process.spawn('claude', ...)` 会报 `ENOENT` 或 `EINVAL`；所有外部 CLI 必须经 `gateway/src/backends/process-util.ts` 的 `resolveCliCommand` 解析真实入口并经 `spawnCli` 启动，中断或超时回收必须调用 `killProcessTree`（`taskkill /T /F`）清理整棵子进程树。
@@ -284,6 +302,21 @@
 17. **Node.js 默认 5 秒 `keepAliveTimeout` 导致反代隧道随机 `HTTP 502 EOF` 坑**
     - **现象**：网关前置 Caddy / Nginx / frp 反向代理时，常规 `POST /api/e2ee/rpc` 偶发在 `80~400ms` 内返回 `HTTP 502`（反代日志报错 `EOF`），频繁触发客户端 E2EE 重新握手，甚至在发消息瞬间导致投递失败。
     - **根因与解法**：Node.js `http.Server` 默认 `keepAliveTimeout` 仅 `5000ms`，远低于反代默认连接池空闲存活时间（如 Caddy `120s`）；反代复用超过 5 秒的半关 TCP 连接写入非幂等 `POST` 时立即撞上 `EOF` 并返回 `502`；现于 `gateway/src/index.ts` 显式设置 `server.keepAliveTimeout = 65_000`、`server.headersTimeout = 70_000`、`server.requestTimeout = 0`（反代侧空闲池保持 `< 60s` 即可彻底零 `EOF`），同时客户端 `E2ee.ets` 对携带 `idem` 或 `GET` 的幂等请求遇到瞬时 `502/503/504` 自动重置通道并重握手重试一次，`ApiUtil.ets` 将无体 `502/503/504` 归类为可重试的隧道瞬断提示。
+
+18. **Antigravity 步骤间隔运行态闪断、单任务连发多条通知与状态标签滞后坑**
+    - **现象**：复杂任务多轮工具调用期间，气泡底部运行态/耗时行反复显隐导致气泡跳变；单个任务每完成一步就弹一条推送；会话列表偶发显示「进行中」，点进去刷新才变「已完成」。
+    - **根因与解法**：
+      - ① `antigravity-transcript.ts` 将 `RUNNING_HYSTERESIS_MS` 提至 `9000ms` 并新增 `INTER_STEP_GRACE_MS = 18000ms` 平滑覆盖步骤切换间隙，同时在转录落定非工具终态 `PLANNER_RESPONSE DONE` 时立即终止宽限并清除过期 `bridgeLiveHints`；
+      - ② `antigravity-backend.ts` 引入 `3.5s` `scheduleConfirmedDone` 静默复核（重查 ACP/Bridge/SQLite/桌面 `GetConversation` 确认彻底静止后再发 `done`）与 `watchDesktopTurnCompletion` 连续 3 次空闲判定，并在 `listSessions()` 中同步权威置位与清除 `row.running`/`cache.running`；
+      - ③ `notify-monitor.ts` 修复 `onExternalEvent` 用 `Date.now()` 拼 `turnKey` 导致去重失效的缺陷，改为 20 秒时间桶并加单会话冷却（`done` 25s / `asking` 15s），客户端 `ShellPage.ets` 单会话通知冷却同步提至 20s、`ChatPage.ets` 增加 `2.4s` 运行态退场防抖并将真实完成态回写列表缓存。
+
+19. **Antigravity 底部残留无名 `Antigravity 会话` 孤儿条目坑**
+    - **现象**：Antigravity 会话列表底部反复出现若干标题为 `Antigravity 会话` 的测试或已丢失/未标注系统条目。
+    - **根因与解法**：`antigravity-transcript.ts` `readAntigravitySessionIndex()` 收紧 `isOrphanStub` 判定，剔除无标题无用户标注、归属 `default-cli-project` 且无人工标题、以及 `stepCount <= 0` 的空占位会话；对存在用户标注但标题缺失的会话自动从 `preview` 恢复可读标题；`antigravity-backend.ts` 同步过滤不在非空 `index` 中且非本机新建/运行中的 ACP 残留行。
+
+20. **外部引擎待发送队列图片缩略图与全量离线拉取上限坑**
+    - **现象**：带图消息进入外部引擎待发送队列后，客户端 `PendingBoard` 无法显示发了哪些图片和张数；拉取超长外部对话全量缓存受单页 200 条上限限制较慢。
+    - **根因与解法**：`routes/backends.ts` 与 `outbox.ts` 在 `publicQueueView` / `hostImages` 中随队列项回传紧凑图片缩略图（单张 `<= 220KB`、每项最多 4 张），客户端 `ChatPage.ets` + `PendingBoard.ets` 结合本地即时缩略图缓存展示可点预览小图与张数徽标；外部 `GET /messages` 单页 `limit` 上限提升至 `500`。
 
 ---
 

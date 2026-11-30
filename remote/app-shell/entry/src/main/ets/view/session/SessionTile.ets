@@ -231,7 +231,7 @@ export struct SessionTile {
               .width(8)
               .height(8)
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.accent)
+              .backgroundColor(Tokens.err)
               .margin({ right: 7 })
           }
           Text(this.row.title === '' ? '(untitled)' : this.row.title)

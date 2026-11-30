@@ -8,8 +8,10 @@ const STORE: string = 'dsh_mobile_drafts';
 const KEY: string = 'rows';
 const KEY_DISMISSED_TASKS: string = 'dismissed_tasks';
 const KEY_ATT_INDEX: string = 'att_index';
+const KEY_SCROLL_MARKS: string = 'scroll_marks';
 /** 只留最近这么多个会话的草稿，避免 preferences 无限长大。 */
 const LIMIT: number = 60;
+const SCROLL_LIMIT: number = 80;
 /** 磁盘最多保留最近 12 个会话的未发送图片/文件草稿，防止占用过多存储空间。 */
 const ATT_LIMIT: number = 12;
 const ATT_MAX_BYTES: number = 22 * 1024 * 1024;
@@ -22,6 +24,17 @@ interface DraftRow {
 interface DismissedTaskRow {
   id: string;
   sig: string;
+}
+
+export interface ScrollBookmark {
+  seq: number;
+  atBottom: boolean;
+}
+
+interface ScrollMarkRow {
+  id: string;
+  seq: number;
+  atBottom: boolean;
 }
 
 interface DraftAttachPayload {
@@ -64,6 +77,7 @@ function cloneFiles(src: FilePart[]): FilePart[] {
 export class Drafts {
   private static mem: Map<string, string> | null = null;
   private static dismissedTasks: Map<string, string> | null = null;
+  private static scrollMarks: Map<string, ScrollBookmark> | null = null;
   private static attMem: Map<string, DraftAttachPayload> = new Map<string, DraftAttachPayload>();
   private static attIndex: string[] = [];
   private static attIndexLoaded: boolean = false;
@@ -71,11 +85,12 @@ export class Drafts {
   private static timer: number = 0;
 
   private static ensure(): void {
-    if (Drafts.mem !== null && Drafts.dismissedTasks !== null) {
+    if (Drafts.mem !== null && Drafts.dismissedTasks !== null && Drafts.scrollMarks !== null) {
       return;
     }
     Drafts.mem = new Map<string, string>();
     Drafts.dismissedTasks = new Map<string, string>();
+    Drafts.scrollMarks = new Map<string, ScrollBookmark>();
     try {
       const p: preferences.Preferences = preferences.getPreferencesSync(AppCtx.ability(), { name: STORE });
       Drafts.store = p;
@@ -94,6 +109,20 @@ export class Drafts {
         for (let i = 0; i < drows.length; i++) {
           if (drows[i].id !== '' && drows[i].sig !== '') {
             Drafts.dismissedTasks.set(drows[i].id, drows[i].sig);
+          }
+        }
+      }
+      const rawScroll: string = p.getSync(KEY_SCROLL_MARKS, '') as string;
+      if (rawScroll !== '') {
+        const srows: ScrollMarkRow[] = JSON.parse(rawScroll) as ScrollMarkRow[];
+        if (Array.isArray(srows)) {
+          for (let i = 0; i < srows.length; i++) {
+            if (srows[i].id !== '') {
+              Drafts.scrollMarks.set(srows[i].id, {
+                seq: srows[i].seq,
+                atBottom: srows[i].atBottom === true
+              });
+            }
           }
         }
       }
@@ -329,6 +358,46 @@ export class Drafts {
     Drafts.setAttachments(id, [], []);
   }
 
+  /** 读取某个会话上次离开时的阅读位置书签。 */
+  static getScrollBookmark(id: string): ScrollBookmark | null {
+    Drafts.ensure();
+    if (Drafts.scrollMarks === null || id === '') {
+      return null;
+    }
+    const hit: ScrollBookmark | undefined = Drafts.scrollMarks.get(id);
+    if (hit === undefined) {
+      return null;
+    }
+    return { seq: hit.seq, atBottom: hit.atBottom };
+  }
+
+  /** 记录某个会话当前的阅读位置（在底部时自动清除向上锚点，恢复默认置底）。 */
+  static setScrollBookmark(id: string, seq: number, atBottom: boolean): void {
+    Drafts.ensure();
+    if (Drafts.scrollMarks === null || id === '') {
+      return;
+    }
+    if (atBottom || seq <= 0) {
+      Drafts.scrollMarks.delete(id);
+    } else {
+      Drafts.scrollMarks.delete(id);
+      Drafts.scrollMarks.set(id, { seq: seq, atBottom: false });
+      while (Drafts.scrollMarks.size > SCROLL_LIMIT) {
+        const first: string | undefined = Drafts.scrollMarks.keys().next().value;
+        if (first === undefined) {
+          break;
+        }
+        Drafts.scrollMarks.delete(first);
+      }
+    }
+    if (Drafts.timer !== 0) {
+      clearTimeout(Drafts.timer);
+    }
+    Drafts.timer = setTimeout(() => {
+      Drafts.flush();
+    }, 450);
+  }
+
   /** 读取某个会话用户已手动右滑清除的已完成任务签名。 */
   static getDismissedTaskSig(id: string): string {
     Drafts.ensure();
@@ -428,9 +497,24 @@ export class Drafts {
         dstep = dit.next();
       }
     }
+    const srows: ScrollMarkRow[] = [];
+    if (Drafts.scrollMarks !== null) {
+      const sit = Drafts.scrollMarks.entries();
+      let sstep: IteratorResult<[string, ScrollBookmark], undefined> = sit.next();
+      while (!sstep.done) {
+        const srow: ScrollMarkRow = {
+          id: sstep.value[0],
+          seq: sstep.value[1].seq,
+          atBottom: sstep.value[1].atBottom
+        };
+        srows.push(srow);
+        sstep = sit.next();
+      }
+    }
     try {
       Drafts.store.putSync(KEY, JSON.stringify(rows));
       Drafts.store.putSync(KEY_DISMISSED_TASKS, JSON.stringify(drows));
+      Drafts.store.putSync(KEY_SCROLL_MARKS, JSON.stringify(srows));
       Drafts.store.flushSync();
     } catch (e) {
       console.info('DSH_DRAFT save failed: ' + JSON.stringify(e));

@@ -31,7 +31,8 @@ const MAX_CACHE_ENTRIES = 24
 const MAX_THINKING_CHARS = 4000
 const RECENT_WAL_MS = 90_000
 const MAX_RECENT_READ_BYTES = 24 * 1024 * 1024
-const RUNNING_HYSTERESIS_MS = 3_500
+const RUNNING_HYSTERESIS_MS = 9_000
+const INTER_STEP_GRACE_MS = 18_000
 
 export const MOBILE_MSG_MARKER = '[Agent Mobile 手机消息]'
 export const MOBILE_ATT_MARKER = '[Agent Mobile 附件]'
@@ -718,9 +719,9 @@ function probeSqliteLiveState(rawId: string, state?: ParsedSessionState): Antigr
     }
   }
 
-  // 若最近无新写入且已有缓存，则直接复用（注意间隙宽限态超过 8 秒即自动失效，不沿用 90 秒窗口）
+  // 若最近无新写入且已有缓存，则直接复用（注意间隙宽限态超过 INTER_STEP_GRACE_MS 即自动失效，不沿用 90 秒窗口）
   if (state && state.walCacheState && state.walCacheMtime === walMtimeMs && state.walCacheSize === walSize) {
-    if (state.walCacheState.running && (ageMs > RECENT_WAL_MS || (state.walCacheFromGrace && ageMs > 8_000))) {
+    if (state.walCacheState.running && (ageMs > RECENT_WAL_MS || (state.walCacheFromGrace && ageMs > INTER_STEP_GRACE_MS))) {
       return { running: false, phase: 'idle', walMtimeMs, maxStepIdx: state.walCacheState.maxStepIdx }
     }
     return state.walCacheState
@@ -759,8 +760,13 @@ function probeSqliteLiveState(rawId: string, state?: ParsedSessionState): Antigr
           break
         }
       }
-      // 防御：若最新步刚提交 USER_INPUT（step_type=14）或刚结束工具步且 8 秒内仍有写入，判定处于思考间隙
-      if (!running && ageMs < 8_000 && rows.length > 0) {
+      // 防御：若最新步刚提交 USER_INPUT（step_type=14）或刚结束工具步（step_type=132）且处于步骤衔接窗口内，判定仍处于思考间隙
+      const terminalPlannerDone =
+        state !== undefined
+        && state.lastStepType === 'PLANNER_RESPONSE'
+        && state.lastStepStatus === 'DONE'
+        && !state.lastStepHasTools
+      if (!running && !terminalPlannerDone && ageMs < INTER_STEP_GRACE_MS && rows.length > 0) {
         const latestType = Number(rows[0]!.step_type ?? 0)
         const latestStatus = Number(rows[0]!.status ?? 0)
         if (latestType === 14 || (latestType === 132 && latestStatus === 3)) {
@@ -769,18 +775,13 @@ function probeSqliteLiveState(rawId: string, state?: ParsedSessionState): Antigr
           fromGrace = true
         }
       }
-      // 若最新步已明确不是终态且距上次确认 running 不足 3.5 秒，保持 running 防闪烁（避免步骤衔接间隙抖动）
+      // 若最新步已明确不是终态且距上次确认 running 不足 RUNNING_HYSTERESIS_MS，保持 running 防闪烁（避免步骤衔接间隙抖动）
       if (
         !running
         && state
         && state.lastRunningTrueAt > 0
         && now - state.lastRunningTrueAt < RUNNING_HYSTERESIS_MS
-        && !(
-          state.lastStepType === 'PLANNER_RESPONSE'
-          && state.lastStepStatus === 'DONE'
-          && !state.lastStepHasTools
-          && ageMs > 1_200
-        )
+        && !(terminalPlannerDone && ageMs > 900)
       ) {
         running = true
         phase = state.pendingToolIndices.length > 0 ? 'tool' : 'thinking'
@@ -1310,8 +1311,9 @@ export function readAntigravitySessionIndex(): Map<string, AntigravitySessionMet
         const ann = annMap.get(rawId)
         const hasAnnotation = ann !== undefined
         const sumTitle = typeof r.title === 'string' ? r.title.trim() : ''
-        const title = ann?.title || sumTitle
         const preview = typeof r.preview === 'string' ? r.preview.replace(/\s+/g, ' ').trim().slice(0, 120) : ''
+        const recoveredTitle = ann?.title || sumTitle || (hasAnnotation && preview !== '' ? preview.slice(0, 28) : '')
+        const title = recoveredTitle
         const updatedAt = parseAntigravityIsoTime(r.last_modified_time)
         const workspaceUri = parseFirstWorkspaceUri(r.workspace_uris)
         const projectId = typeof r.project_id === 'string' ? r.project_id.trim() : ''
@@ -1324,7 +1326,11 @@ export function readAntigravitySessionIndex(): Map<string, AntigravitySessionMet
         const archived = ann?.archived === true || ftsArchived.has(rawId)
         const pinned = ann?.pinned === true
         const isSubagent = nestingDepth > 0 || parentId !== ''
-        const isOrphanStub = (stepCount <= 0 && !title) || (!title && !projectId && !hasAnnotation)
+        // 剔除非用户创建的无名探针/CLI 测试/空桩会话（无注释且无标题，或默认 CLI 临时工程且无标题）
+        const isOrphanStub =
+          (stepCount <= 0 && !title)
+          || (!title && !hasAnnotation)
+          || (!sumTitle && !ann?.title && projectId === 'default-cli-project')
         const hidden = archived || isSubagent || killed || isOrphanStub
 
         map.set(rawId, {
@@ -1498,7 +1504,17 @@ export function readAntigravityTranscript(rawId: string): AntigravityTranscriptS
 
   const live = probeSqliteLiveState(rawId, state)
   const rawBridgeHint = bridgeLiveHints.get(rawId)
-  const bridgeHint = rawBridgeHint && Date.now() - rawBridgeHint.updatedAt < 45_000 ? rawBridgeHint : null
+  const terminalSettled =
+    !live.running
+    && state.lastStepType === 'PLANNER_RESPONSE'
+    && state.lastStepStatus === 'DONE'
+    && !state.lastStepHasTools
+  // 若磁盘转录已落盘最终无工具回复且 SQLite 无运行中步骤，立即淘汰过期 bridgeLiveHint 避免残留“进行中”
+  if (terminalSettled && rawBridgeHint && (state.fileMtimeMs >= rawBridgeHint.updatedAt - 1500 || Date.now() - rawBridgeHint.updatedAt > 6_000)) {
+    bridgeLiveHints.delete(rawId)
+  }
+  const freshBridgeHint = bridgeLiveHints.get(rawId)
+  const bridgeHint = freshBridgeHint && Date.now() - freshBridgeHint.updatedAt < 45_000 ? freshBridgeHint : null
   const effectiveRunning = live.running || bridgeHint?.running === true
   const outMessages: ChatMessage[] = state.messages.map((m) => ({
     ...m,

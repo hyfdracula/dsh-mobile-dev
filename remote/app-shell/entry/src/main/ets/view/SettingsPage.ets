@@ -645,7 +645,7 @@ export struct SettingsPage {
         .animation(null)
         .opacity(this.rootEntered ? 1 : 0)
         .animation(this.rootEntered ? Motion.headerPopOpacityAnim(Motion.HEADER_DELAY_SUB_TITLE, this.motionMode, 220) : null)
-        .translate({ x: this.rootEntered ? 0 : Motion.HEADER_SLIDE_SUB_TITLE_X })
+        .translate({ x: this.rootEntered ? 0 : Math.abs(Motion.HEADER_SLIDE_SUB_TITLE_X) })
         .animation(this.rootEntered ? Motion.headerTitleSlideAnim(Motion.HEADER_DELAY_SUB_TITLE, this.motionMode) : null)
       Blank()
     }
@@ -1110,14 +1110,8 @@ export struct SettingsPage {
         padTop: true,
         immersive: true,
         subPageDepth: (name === 'agent_engines' || name === 'connect_address' || name === 'about_changelog') ? 2 : 1,
-        rightKind: name === 'connect' ? 'icon' : 'none',
-        rightIcon: $r('app.media.ic_scan'),
-        onBack: () => { this.closeSub(); },
-        onRight: () => {
-          this.pairEntry = 'scan';
-          this.subStack.pushPathByName('pair_connect', null);
-          this.syncSubFromStack();
-        }
+        rightKind: 'none',
+        onBack: () => { this.closeSub(); }
       })
     }
     .width('100%')

@@ -63,11 +63,27 @@ export class Notifier {
     if (!Notifier.slotReady) {
       try {
         await notificationManager.addSlot(notificationManager.SlotType.SOCIAL_COMMUNICATION);
+        try {
+          await notificationManager.addSlot(notificationManager.SlotType.SERVICE_INFORMATION);
+        } catch (_e2) {}
         Notifier.slotReady = true;
       } catch (e) {
         console.info('DSH_NOTIFY slot failed :: ' + (e as BusinessError).message);
       }
     }
+  }
+
+  /** 读取社交通讯通知通道当前系统提醒级别（用于诊断顶部状态栏图标被系统降级/静音）。 */
+  static async inspectSocialSlotLevel(): Promise<number> {
+    try {
+      const slot: notificationManager.NotificationSlot =
+        await notificationManager.getSlot(notificationManager.SlotType.SOCIAL_COMMUNICATION);
+      if (slot !== undefined && slot.level !== undefined) {
+        return Number(slot.level);
+      }
+    } catch (_e) {
+    }
+    return -1;
   }
 
   /**
@@ -113,10 +129,11 @@ export class Notifier {
       console.info('DSH_NOTIFY wantAgent failed :: ' + (e as BusinessError).message);
     }
 
-    // 不在 publish 中写死 badgeNumber: 1，避免桌面角标无上限累加
+    // 不在 publish 中写死 badgeNumber: 1，避免桌面角标无上限累加；关闭 isAlertOnce 确保状态栏与横幅提醒
     const req: notificationManager.NotificationRequest = {
       id: id,
       notificationSlotType: notificationManager.SlotType.SOCIAL_COMMUNICATION,
+      isAlertOnce: false,
       content: {
         notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
         normal: {
@@ -206,6 +223,11 @@ export class Notifier {
           console.info('DSH_NOTIFY sweep cancelAll failed :: ' + ((e as BusinessError).message ?? ''));
         }
       }
+    }
+
+    if (remainingUnread >= 0) {
+      // 必须在 cancel / cancelAll 完成后再串行写 setBadgeNumber，彻底清除 Push Kit 累加的桌面红点角标
+      await Notifier.syncBadge(remainingUnread);
     }
 
     const summary: string = 'cancel sid=' + sessionId +
@@ -337,13 +359,31 @@ export class Notifier {
     return false;
   }
 
-  /** 撤回本应用全部通知。 */
+  /** 撤回本应用全部通知并立即把系统桌面角标归零。 */
   static async cancelAll(): Promise<void> {
     try {
       await notificationManager.cancelAll();
     } catch (e) {
       console.info('DSH_NOTIFY cancelAll failed :: ' + (e as BusinessError).message);
     }
+    await Notifier.syncBadge(0);
+  }
+
+  /** 前后台切换时校准系统桌面角标：若已无未读且通知栏已空，强制把桌面红点归零。 */
+  static async reconcileBadge(unreadCount: number): Promise<void> {
+    const safe: number = unreadCount > 0 ? Math.floor(unreadCount) : 0;
+    if (safe === 0) {
+      try {
+        const active: Array<notificationManager.NotificationRequest> =
+          await notificationManager.getActiveNotifications();
+        if (active.length === 0) {
+          await Notifier.syncBadge(0);
+          return;
+        }
+      } catch (_e) {
+      }
+    }
+    await Notifier.syncBadge(safe);
   }
 
   /** 将系统桌面应用角标严格同步为当前未读会话数。 */

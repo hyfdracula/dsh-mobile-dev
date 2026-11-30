@@ -71,6 +71,8 @@ export struct HeaderCirclePill {
 export struct HeaderTitleCapsule {
   @Prop title: string = '';
   @Prop subtitle: string = '';
+  /** 独立推理强度微标（如 Extra / High / Med / Low），长模型名截断时始终完整可见 */
+  @Prop effortLabel: string = '';
   /** 'lan' | 'wan' | 'offline' */
   @Prop linkState: string = 'lan';
   @Prop immersive: boolean = true;
@@ -107,15 +109,29 @@ export struct HeaderTitleCapsule {
             .width(6)
             .height(6)
             .fill(this.dotColor())
+            .flexShrink(0)
           Text(this.subtitle)
             .fontSize(11.5)
             .fontColor(this.linkState === 'offline' ? Tokens.err : Tokens.dim)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .lineHeight(15)
+            .flexShrink(1)
+          if (this.effortLabel !== '') {
+            Text(this.effortLabel)
+              .fontSize(9.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accent)
+              .backgroundColor(Tokens.accentSoft)
+              .borderRadius(Tokens.rPill)
+              .padding({ left: 5.5, right: 5.5, top: 1, bottom: 1 })
+              .maxLines(1)
+              .flexShrink(0)
+          }
         }
         .alignItems(VerticalAlign.Center)
         .justifyContent(FlexAlign.Center)
+        .constraintSize({ maxWidth: '100%' })
         .margin({ top: 1.5 })
       }
     }
@@ -403,6 +419,72 @@ export struct ContextPill {
   }
 }
 
+/** 发送中三点轮回浮动波浪指示器（替代静态圆圈三点）。 */
+@Component
+struct SendingDot {
+  @Prop delayMs: number = 0;
+  @Prop dotColor: string = '#FFFFFF';
+  @State private liftY: number = 1.5;
+  @State private op: number = 0.45;
+  private startTimer: number = -1;
+
+  aboutToDisappear(): void {
+    if (this.startTimer >= 0) {
+      clearTimeout(this.startTimer);
+      this.startTimer = -1;
+    }
+  }
+
+  private startBounce(): void {
+    this.liftY = 1.8;
+    this.op = 0.42;
+    if (this.startTimer >= 0) {
+      clearTimeout(this.startTimer);
+    }
+    this.startTimer = setTimeout(() => {
+      this.startTimer = -1;
+      try {
+        this.getUIContext().animateTo({
+          duration: 460,
+          iterations: -1,
+          curve: Curve.EaseInOut,
+          playMode: PlayMode.Alternate
+        }, () => {
+          this.liftY = -3.2;
+          this.op = 1;
+        });
+      } catch (_e) {}
+    }, this.delayMs + 16);
+  }
+
+  build() {
+    Circle()
+      .width(4.8)
+      .height(4.8)
+      .fill(this.dotColor)
+      .opacity(this.op)
+      .translate({ y: this.liftY })
+      .onAppear(() => {
+        this.startBounce();
+      })
+  }
+}
+
+@Component
+struct SendingDotsWave {
+  @Prop dotColor: string = '#FFFFFF';
+
+  build() {
+    Row({ space: 3.5 }) {
+      SendingDot({ delayMs: 0, dotColor: this.dotColor })
+      SendingDot({ delayMs: 150, dotColor: this.dotColor })
+      SendingDot({ delayMs: 300, dotColor: this.dotColor })
+    }
+    .alignItems(VerticalAlign.Center)
+    .justifyContent(FlexAlign.Center)
+  }
+}
+
 @Component
 export struct ComposerSendCluster {
   @Prop @Watch('onActionStateChange') running: boolean = false;
@@ -432,7 +514,7 @@ export struct ComposerSendCluster {
   }
 
   private sendShadow(): ShadowOptions {
-    if (this.hasContent && !(this.running && !this.hasContent)) {
+    if ((this.hasContent || this.sending) && !(this.running && !this.hasContent)) {
       const active: ShadowOptions = { radius: 14, color: Tokens.accentGlow, offsetY: 3 };
       return active;
     }
@@ -444,9 +526,6 @@ export struct ComposerSendCluster {
     if (this.running && !this.hasContent) {
       return $r('sys.symbol.square_fill');
     }
-    if (this.sending) {
-      return $r('sys.symbol.ellipsis_circle');
-    }
     return $r('sys.symbol.arrow_up');
   }
 
@@ -454,14 +533,14 @@ export struct ComposerSendCluster {
     if (this.running && !this.hasContent) {
       return Tokens.fg;
     }
-    return this.hasContent ? '#FFFFFF' : Tokens.dim2;
+    return (this.hasContent || this.sending) ? '#FFFFFF' : Tokens.dim2;
   }
 
   private primaryBtnBg(): ResourceColor {
     if (this.running && !this.hasContent) {
       return Tokens.surface3;
     }
-    return this.hasContent ? Tokens.accent : Color.Transparent;
+    return (this.hasContent || this.sending) ? Tokens.accent : Color.Transparent;
   }
 
   build() {
@@ -492,7 +571,18 @@ export struct ComposerSendCluster {
         this.onToggleAttach();
       })
 
-      if (this.running && this.hasContent) {
+      if (this.sending) {
+        Stack({ alignContent: Alignment.Center }) {
+          SendingDotsWave({ dotColor: '#FFFFFF' })
+        }
+        .width(38)
+        .height(38)
+        .backgroundColor(Tokens.accent)
+        .borderRadius(Tokens.rPill)
+        .shadow(this.sendShadow())
+        .margin({ left: 6 })
+        .accessibilityText('正在发送')
+      } else if (this.running && this.hasContent) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.text_and_clock'))
             .fontSize(18)
@@ -508,7 +598,7 @@ export struct ComposerSendCluster {
         .accessibilityText('排队发送')
         .margin({ left: 6 })
         .onClick(() => {
-          Haptics.confirm();
+          Haptics.sendPop();
           this.onSendQueue();
         })
 
@@ -527,7 +617,7 @@ export struct ComposerSendCluster {
         .accessibilityText('插队立即发送')
         .margin({ left: 6 })
         .onClick(() => {
-          Haptics.confirm();
+          Haptics.sendPop();
           this.onSendSteer();
         })
       } else if (Motion.isVivid(this.motionMode)) {
@@ -553,7 +643,7 @@ export struct ComposerSendCluster {
             Haptics.warn();
             this.onStop();
           } else {
-            Haptics.confirm();
+            Haptics.sendPop();
             this.onSendNormal();
           }
         })
@@ -574,7 +664,7 @@ export struct ComposerSendCluster {
             this.onStop();
           })
       } else {
-        Text(this.sending ? '···' : '↑')
+        Text('↑')
           .fontSize(this.hasContent ? 20 : 18)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.hasContent ? '#FFFFFF' : Tokens.dim2)
@@ -589,7 +679,7 @@ export struct ComposerSendCluster {
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
           .accessibilityText('发送')
           .onClick(() => {
-            Haptics.confirm();
+            Haptics.sendPop();
             this.onSendNormal();
           })
       }

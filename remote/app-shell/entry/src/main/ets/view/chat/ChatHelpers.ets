@@ -262,8 +262,12 @@ export function buildMsgForEachKey(m: Message): string {
     String(thinkLen) + '_' + thinkTail + '_' + String(toolLen) + '_' + toolSig + '_' + turnSig + '_' + String(imgLen);
 }
 
-/** 构造待发送板行列表（本地待发文件 + 宿主排队消息）。 */
-export function buildPendRows(pendFiles: FilePart[], queueItems: QueuedItem[]): PendRow[] {
+/** 构造待发送板行列表（本地待发文件 + 宿主排队消息，保留完整图片缩略图与张数统计）。 */
+export function buildPendRows(
+  pendFiles: FilePart[],
+  queueItems: QueuedItem[],
+  localThumbMap?: Map<string, string[]>
+): PendRow[] {
   const out: PendRow[] = [];
   for (let i = 0; i < pendFiles.length; i++) {
     const it: FilePart = pendFiles[i];
@@ -274,24 +278,52 @@ export function buildPendRows(pendFiles: FilePart[], queueItems: QueuedItem[]): 
       id: '',
       title: it.name,
       sub: '随下一条消息一起发出',
-      thumb: ''
+      thumb: '',
+      thumbs: [],
+      imageCount: 0
     });
   }
   for (let i = 0; i < queueItems.length; i++) {
     const q: QueuedItem = queueItems[i];
-    const hasImg: boolean = q.images !== undefined && q.images.length > 0;
-    let title: string = q.text;
+    const imgs = q.images !== undefined ? q.images : [];
+    const imgCount: number = imgs.length;
+    const thumbs: string[] = [];
+    for (let k = 0; k < imgs.length && thumbs.length < 4; k++) {
+      const th: string | undefined = imgs[k].thumb;
+      if (th !== undefined && th !== '') {
+        thumbs.push(th);
+      }
+    }
+    if (thumbs.length === 0 && localThumbMap !== undefined) {
+      const byId: string[] | undefined = localThumbMap.get(q.id);
+      if (byId !== undefined && byId.length > 0) {
+        for (let k = 0; k < byId.length && thumbs.length < 4; k++) {
+          thumbs.push(byId[k]);
+        }
+      } else {
+        const sigKey: string = 'sig:' + q.text.trim() + '|' + String(imgCount);
+        const bySig: string[] | undefined = localThumbMap.get(sigKey);
+        if (bySig !== undefined && bySig.length > 0) {
+          for (let k = 0; k < bySig.length && thumbs.length < 4; k++) {
+            thumbs.push(bySig[k]);
+          }
+        }
+      }
+    }
+    let title: string = q.text.trim();
     if (title === '') {
-      title = hasImg ? ('图片 ' + String(q.images === undefined ? 0 : q.images.length) + ' 张') : '待发送';
+      title = imgCount > 0 ? ('图片消息 · 共 ' + String(imgCount) + ' 张') : '待发送';
     }
     out.push({
-      key: 'q' + q.id,
+      key: 'q' + q.id + '_' + String(imgCount) + '_' + String(thumbs.length),
       kind: 'queue',
       idx: i,
       id: q.id,
       title: title,
       sub: '',
-      thumb: ''
+      thumb: thumbs.length > 0 ? thumbs[0] : '',
+      thumbs: thumbs,
+      imageCount: imgCount
     });
   }
   return out;

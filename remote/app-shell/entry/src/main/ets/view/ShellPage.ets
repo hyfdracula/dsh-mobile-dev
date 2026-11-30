@@ -380,7 +380,7 @@ export struct ShellPage {
     const now: number = Date.now();
     const n = this.lastNote.get(dedupeKey);
     const noted: number = n !== undefined ? n : 0;
-    if (now - noted <= 6000) {
+    if (now - noted <= 20000) {
       return false;
     }
     this.lastNote.set(dedupeKey, now);
@@ -493,7 +493,7 @@ export struct ShellPage {
       }
     })
     .onClick(() => {
-      Haptics.tap();
+      Haptics.tabSwitch();
       this.idx = i;
       this.tc.changeIndex(i);
     })

@@ -466,10 +466,11 @@ export interface QueueTextBody {
   text: string;
 }
 
-/** 宿主队列里一条消息内的图片（只有元信息）。 */
+/** 宿主队列里一条消息内的图片（元信息与可选缩略图）。 */
 export interface QueueImage {
   mediaType: string;
   name?: string;
+  thumb?: string;
 }
 
 export interface QueuedItem {
