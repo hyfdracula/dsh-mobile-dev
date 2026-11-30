@@ -248,16 +248,9 @@ export abstract class AcpSessionBackend implements AgentBackend {
     return ''
   }
 
-  private captureModelsMetadata(cache: AcpSessionCache, raw: Record<string, unknown>): void {
-    const keepPinned = cache.pinnedModel !== ''
-    if (!keepPinned && typeof raw.model === 'string' && raw.model.trim() !== '') {
-      cache.model = raw.model.trim()
-    }
+  protected extractModelsFromRaw(raw: Record<string, unknown>): BackendModelOption[] {
     if (raw.models && typeof raw.models === 'object') {
       const m = raw.models as Record<string, unknown>
-      if (!keepPinned && typeof m.currentModelId === 'string' && m.currentModelId.trim() !== '') {
-        cache.model = m.currentModelId.trim()
-      }
       if (Array.isArray(m.availableModels)) {
         const parsed = m.availableModels
           .filter((x): x is Record<string, unknown> => x !== null && typeof x === 'object')
@@ -268,10 +261,44 @@ export abstract class AcpSessionBackend implements AgentBackend {
             description: typeof x.description === 'string' ? x.description : undefined,
           }))
           .filter((x) => x.id !== '')
-        if (parsed.length > 0) {
-          this.cachedModels = this.normalizeModelsCatalog(parsed)
-        }
+        if (parsed.length > 0) return parsed
       }
+    }
+    if (Array.isArray(raw.configOptions)) {
+      for (const opt of raw.configOptions) {
+        if (!opt || typeof opt !== 'object') continue
+        const rec = opt as Record<string, unknown>
+        if (rec.category !== 'model' && rec.id !== 'model') continue
+        if (!Array.isArray(rec.options)) continue
+        const parsed = rec.options
+          .filter((x): x is Record<string, unknown> => x !== null && typeof x === 'object')
+          .map((x) => ({
+            id: String(x.value ?? x.id ?? ''),
+            name: String(x.name ?? x.label ?? x.value ?? x.id ?? ''),
+            provider: this.id,
+            description: typeof x.description === 'string' ? x.description : undefined,
+          }))
+          .filter((x) => x.id !== '')
+        if (parsed.length > 0) return parsed
+      }
+    }
+    return []
+  }
+
+  protected captureModelsMetadata(cache: AcpSessionCache, raw: Record<string, unknown>): void {
+    const keepPinned = cache.pinnedModel !== ''
+    if (!keepPinned && typeof raw.model === 'string' && raw.model.trim() !== '') {
+      cache.model = raw.model.trim()
+    }
+    if (raw.models && typeof raw.models === 'object') {
+      const m = raw.models as Record<string, unknown>
+      if (!keepPinned && typeof m.currentModelId === 'string' && m.currentModelId.trim() !== '') {
+        cache.model = m.currentModelId.trim()
+      }
+    }
+    const parsed = this.extractModelsFromRaw(raw)
+    if (parsed.length > 0) {
+      this.cachedModels = this.normalizeModelsCatalog(parsed)
     }
   }
 

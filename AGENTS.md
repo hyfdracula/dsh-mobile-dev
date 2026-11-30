@@ -34,8 +34,8 @@
 5. **Windows 网关与配套 Hook 铁律**：
    - 外部 CLI 统一经 `process-util.ts`（`resolveCliCommand` + `spawnCli` + `killProcessTree`）拉起与回收；
    - 外部引擎消息/附件投递（`routes/backends.ts`）与 E2EE RPC 通道（`routes/e2ee.ts`）体积上限统一为 `36 MiB`（`MAX_UPLOAD_BYTES`），且全部外部引擎均通过网关统一待发队列提供运行中排队、重排、编辑、插队与自动续发；
-   - Antigravity 优先读取 `transcript_full.jsonl` 避免截断标记、聚合基础模型与推理强度并保护用户手动选型不被历史磁盘模型覆盖；
-   - 安装到外部 CLI/IDE 的配套 Hook 必须无损合并用户已有配置，且离线/超时一律 **fail-open** 自动放行，绝不阻塞桌面端。
+   - Antigravity 桌面端在线时通过配套插件常驻 Sidecar（`mobile-relay`）+ 官方 `agentapi send-message` / `ConversationService/CreateConversation` 实现桌面与手机真·实时双向同步（离线自动降级 `agy acp`），拉取模型优先读磁盘缓存与 ACP `session/resume`（绝不常规触发 `agy models` 重建 `default-cli-project.json`），转录优先读取 `transcript_full.jsonl` 并还原手机消息为用户气泡；
+   - 安装到外部 CLI/IDE 的配套 Hook 与 Sidecar 必须无损合并用户已有配置，且离线/超时一律 **fail-open** 自动放行，绝不阻塞桌面端。
 6. **常驻开发文档必更铁律（每次完成任务必做）**：
    - **每完成一项开发、修复或重构任务，必须在收尾交付前同步更新 [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md) 与 [HANDOFF.md](./HANDOFF.md)**（记录新增模块、行为约定变化与新发现的工程避坑点；若涉及全局工程红线或发版流程变更，须同步更新本文件 [AGENTS.md](./AGENTS.md) 与 [CLAUDE.md](./CLAUDE.md)），确保后续接手的任何 Agent 始终掌握最新、完整的一手上下文。
 
@@ -53,4 +53,4 @@
    - 日常迭代完成后，统一递增 App（`AppScope/app.json5`、`Changelog.ets` `channel: 'dev'`）与网关（`gateway/package.json`、`gateway/src/state.ts`）第三位小版本号，运行 `scripts/push-dev.ps1` 自动扫描脱敏并双推至 `hyfdracula/dsh-mobile-dev` 与 `hyfdracula/dsh-mobile-connect-dev`。
    - **未经用户明确指令，严禁推送正式主仓（`dsh-mobile` / `dsh-mobile-connect`）或发布 npm，严禁向桌面复制 `.hap` 文件，严禁在任何提交物中带入本机用户目录名或密钥。**
 
-完整架构细节、多引擎协议差异与 23 项前后端避坑详解请参阅 [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md)。
+完整架构细节、多引擎协议差异与 25 项前后端避坑详解请参阅 [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md)。

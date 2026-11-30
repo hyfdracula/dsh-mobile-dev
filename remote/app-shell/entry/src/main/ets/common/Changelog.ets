@@ -41,6 +41,18 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.2.5',
+    date: '2026-11-30',
+    channel: 'dev',
+    summary: 'Antigravity 桌面与手机端实时双向同步（官方 Plugin Sidecar + agentapi 直通）及根治桌面端 CLI Project 幽灵项目重建',
+    items: [
+      '为 Antigravity 增强桥接插件新增官方常驻 Sidecar（mobile-relay）与 PostInvocation 钩子，随桌面端自动上报实时 Language Server 连接句柄，并在桌面离线时自动降级至本地 ACP',
+      '手机端在已有 Antigravity 桌面会话发消息（含文字与图片）时直通官方 agentapi send-message 注入桌面 Language Server，新建会话直通 ConversationService/CreateConversation 并自动归入对应项目，彻底消除双进程脑裂，桌面窗口与手机实时同步显示且退出重进零丢失',
+      '支持手机端一键中止桌面端正在运行的 Antigravity 回合（经官方 PreInvocation / PostInvocation / PreToolUse 钩子优雅截停），转录读取器自动将手机投递消息还原为干净的用户气泡',
+      '网关 Antigravity 拉取模型目录改由磁盘缓存 + ACP 轻量 session/resume 提供，不再反复调用 agy models，彻底根治桌面端侧栏反复冒出 CLI Project 的问题'
+    ]
+  },
+  {
     version: 'v3.2.4',
     date: '2026-11-29',
     channel: 'dev',

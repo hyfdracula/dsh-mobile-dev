@@ -32,6 +32,9 @@ const RECENT_WAL_MS = 90_000
 const MAX_RECENT_READ_BYTES = 24 * 1024 * 1024
 const RUNNING_HYSTERESIS_MS = 3_500
 
+export const MOBILE_MSG_MARKER = '[Agent Mobile 手机消息]'
+export const MOBILE_ATT_MARKER = '[Agent Mobile 附件]'
+
 interface SqliteDbLike {
   prepare(sql: string): { all(...args: unknown[]): Array<Record<string, unknown>> }
   close(): void
@@ -399,6 +402,39 @@ function formatToolSummary(name: string, rawArgs: unknown): string {
   return ''
 }
 
+function summarizeMobileAttachmentBlock(attBlock: string): string {
+  const lines = attBlock
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('- '))
+  if (lines.length === 0) return ''
+  const allImg = lines.every((l) => /\.(png|jpe?g|webp|gif)$/i.test(l))
+  if (allImg) {
+    return lines.length === 1 ? '[已附带 1 张图片]' : `[已附带 ${String(lines.length)} 张图片]`
+  }
+  return lines.length === 1 ? '[已附带 1 个附件]' : `[已附带 ${String(lines.length)} 个附件]`
+}
+
+function stripMobileAttachmentDirective(body: string): string {
+  const idx = body.indexOf(MOBILE_ATT_MARKER)
+  if (idx < 0) return body.trim()
+  const main = body.slice(0, idx).trim()
+  const attNote = summarizeMobileAttachmentBlock(body.slice(idx + MOBILE_ATT_MARKER.length))
+  if (main && attNote) return `${main}\n${attNote}`
+  return main || attNote
+}
+
+/** 识别经 `agentapi send-message` 由 Agent Mobile 手机端投递的真实用户消息（非本机系统通知）。 */
+function extractMobileBridgeUserMessage(rawContent: string): string | null {
+  if (!rawContent || !rawContent.includes(MOBILE_MSG_MARKER)) return null
+  const m = /<SYSTEM_MESSAGE>[\s\S]*?\[Message\][^\n]*?\bcontent=([\s\S]*?)\r?\n?<\/SYSTEM_MESSAGE>/i.exec(rawContent)
+  const extracted = (m ? m[1] : rawContent).trim()
+  if (!extracted.startsWith(MOBILE_MSG_MARKER)) return null
+  const body = extracted.slice(MOBILE_MSG_MARKER.length).trim()
+  const clean = stripMobileAttachmentDirective(body)
+  return clean || null
+}
+
 function extractUserText(rawContent: string, mediaCount: number): string {
   let body = ''
   const m = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i.exec(rawContent)
@@ -410,6 +446,7 @@ function extractUserText(rawContent: string, mediaCount: number): string {
       .replace(/<\/?USER_REQUEST>/gi, '')
       .trim()
   }
+  body = stripMobileAttachmentDirective(body)
   if (mediaCount > 0) {
     const note = mediaCount === 1 ? '[已附带 1 张图片]' : `[已附带 ${String(mediaCount)} 张图片]`
     return body ? `${body}\n${note}` : note
@@ -481,8 +518,37 @@ function ingestTranscriptLine(state: ParsedSessionState, rawLine: string): void 
   const ctxInfo = ingestContextLine(state.windowBuckets, state.pendingToolIsSkill, obj)
   if (ctxInfo.promptTokens > 0) state.lastPromptTokens = ctxInfo.promptTokens
 
-  if (type === 'CHECKPOINT' || type === 'SYSTEM_MESSAGE' || source === 'SYSTEM') {
-    // 跳过系统注入与上下文压缩检查点，避免污染用户可见对话
+  if (type === 'CHECKPOINT') {
+    return
+  }
+
+  if (type === 'SYSTEM_MESSAGE' || source === 'SYSTEM') {
+    const rawContent = typeof obj.content === 'string' ? sanitizeCompactTruncation(obj.content) : ''
+    const mobileUserText = extractMobileBridgeUserMessage(rawContent)
+    if (!mobileUserText) {
+      // 跳过非手机端发出的系统注入与子代理通知，避免污染用户可见对话
+      return
+    }
+    state.stats.turns += 1
+    finalizeAssistantTools(state.activeAssistant)
+    state.activeAssistant = null
+    state.pendingToolIndices = []
+    state.liveFocus = ''
+    state.turnStartTime = ts
+    state.turnTokensIn = 0
+    state.turnTokensOut = 0
+    state.lastStepType = 'USER_INPUT'
+    state.lastStepStatus = status || 'DONE'
+    state.lastStepHasTools = false
+    if (shouldResetTasksOnNewUserTurn(state.tasks)) {
+      state.tasks = []
+    }
+    state.messages.push({
+      seq: state.messages.length + 1,
+      role: 'user',
+      text: mobileUserText,
+      time: ts,
+    })
     return
   }
 
@@ -1355,4 +1421,62 @@ export function readAntigravityTranscript(rawId: string): AntigravityTranscriptS
     updatedAt: Math.max(state.fileMtimeMs, live.walMtimeMs, state.lastEventTime),
     preview: lastPreviewText(outMessages),
   }
+}
+
+function normalizeComparableDir(raw: string): string {
+  let s = raw.trim()
+  if (!s) return ''
+  if (/^file:\/\//i.test(s)) {
+    s = s.replace(/^file:\/\//i, '')
+  }
+  if (s.includes('%')) {
+    try {
+      s = decodeURIComponent(s)
+    } catch {
+      // keep raw
+    }
+  }
+  if (/^\/[A-Za-z]:[\\/]/.test(s)) {
+    s = s.slice(1)
+  }
+  s = s.replace(/\\/g, '/').replace(/\/+$/, '')
+  return process.platform === 'win32' ? s.toLowerCase() : s
+}
+
+/** 根据工作区目录匹配 Antigravity 桌面端已配置的 Project ID（供新建会话归入对应项目）。 */
+export function findAntigravityProjectIdForCwd(cwd: string): string {
+  const target = normalizeComparableDir(cwd)
+  if (!target) return ''
+  const dir = join(homedir(), '.gemini', 'config', 'projects')
+  if (!existsSync(dir)) return ''
+  let files: string[]
+  try {
+    files = readdirSync(dir)
+  } catch {
+    return ''
+  }
+  for (const f of files) {
+    if (!f.endsWith('.json')) continue
+    try {
+      const parsed = JSON.parse(readFileSync(join(dir, f), 'utf8')) as Record<string, unknown>
+      const id = typeof parsed.id === 'string' ? parsed.id.trim() : ''
+      if (!id || id === 'default-cli-project' || parsed.sidecar) continue
+      const pr = parsed.projectResources
+      if (!pr || typeof pr !== 'object') continue
+      const resources = (pr as Record<string, unknown>).resources
+      if (!Array.isArray(resources)) continue
+      for (const r of resources) {
+        if (!r || typeof r !== 'object') continue
+        const uri = typeof (r as Record<string, unknown>).folderUri === 'string'
+          ? String((r as Record<string, unknown>).folderUri)
+          : ''
+        if (uri && normalizeComparableDir(uri) === target) {
+          return id
+        }
+      }
+    } catch {
+      // skip unreadable project file
+    }
+  }
+  return ''
 }

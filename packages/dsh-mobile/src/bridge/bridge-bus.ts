@@ -4,8 +4,12 @@
  * - 提供手机端可选远程工具审批挂起网关（`POST /api/bridge/approve`，离线或超时自动放行，绝不卡死桌面端）；
  * - 在内存中暂存由本机 Hook 上报的 Antigravity `ConversationService` 连接句柄（不落盘、不外泄）。
  */
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { formatSessionId, type BackendId, type BackendPendingAsk } from '../backends/types.ts'
 import { readJson, send, tokenMatches } from '../http-util.ts'
 import { record } from '../state.ts'
@@ -44,6 +48,8 @@ export interface BridgeBusDeps {
 interface AntigravityLsHandle {
   address: string
   csrfToken: string
+  agentApiExe?: string
+  sidecarConnected?: boolean
   updatedAt: number
 }
 
@@ -94,6 +100,54 @@ const LS_ADDR_RE = /^(127\.0\.0\.1|localhost):\d{2,5}$/i
 const APPROVAL_TIMEOUT_MS = 24_000
 const LIVE_HOOK_TTL_MS = 90_000
 const HEARTBEAT_TTL_MS = 12 * 60 * 60 * 1000
+const ABORT_WINDOW_MS = 20_000
+
+/**
+ * 解析 Antigravity `agentapi` 真实原生可执行文件（Windows 优先解析 `language_server.exe` 避免 `.bat` 经 `cmd.exe`
+ * 转义破坏多行文本/引号/符号；macOS/Linux 直接调用 `~/.gemini/antigravity/bin/agentapi`）。
+ */
+function resolveAntigravityAgentApiTarget(hintExe?: string): { file: string; prefixArgs: string[] } | null {
+  const cleanHint = (hintExe ?? '').trim()
+  if (cleanHint && existsSync(cleanHint)) {
+    const lower = cleanHint.toLowerCase()
+    if (lower.endsWith('language_server.exe') || lower.endsWith('language_server')) {
+      return { file: cleanHint, prefixArgs: ['agentapi'] }
+    }
+    if (!lower.endsWith('.bat') && !lower.endsWith('.cmd')) {
+      return { file: cleanHint, prefixArgs: [] }
+    }
+  }
+
+  const binDir = join(homedir(), '.gemini', 'antigravity', 'bin')
+  if (process.platform === 'win32') {
+    const batPath = join(binDir, 'agentapi.bat')
+    if (existsSync(batPath)) {
+      try {
+        const raw = readFileSync(batPath, 'utf8')
+        const m = /"([^"]+language_server\.exe)"\s+agentapi/i.exec(raw)
+        if (m && m[1] && existsSync(m[1])) {
+          return { file: m[1], prefixArgs: ['agentapi'] }
+        }
+      } catch {
+        // ignore parse failure
+      }
+    }
+    const localAppData = (process.env.LOCALAPPDATA ?? '').trim()
+    if (localAppData) {
+      const stdExe = join(localAppData, 'Programs', 'antigravity', 'resources', 'bin', 'language_server.exe')
+      if (existsSync(stdExe)) {
+        return { file: stdExe, prefixArgs: ['agentapi'] }
+      }
+    }
+    return null
+  }
+
+  const unixBin = join(binDir, 'agentapi')
+  if (existsSync(unixBin)) {
+    return { file: unixBin, prefixArgs: [] }
+  }
+  return null
+}
 
 export function isStrictLoopbackRequest(req: IncomingMessage): boolean {
   const remote = (req.socket.remoteAddress ?? '').trim()
@@ -138,6 +192,7 @@ export class BridgeBus {
   private readonly backendHeartbeats = new Map<string, number>()
   private readonly liveSessions = new Map<string, { running: boolean; toolName?: string; updatedAt: number }>()
   private readonly pendingApprovals = new Map<string, PendingBridgeApproval>()
+  private readonly abortDeadlines = new Map<string, number>()
   private eventListener: ((ev: BridgeHookEvent) => void) | null = null
   private approvalListener: ((backend: BackendId, rawId: string, ask: BackendPendingAsk | null) => void) | null = null
 
@@ -160,6 +215,11 @@ export class BridgeBus {
     return Date.now() - this.antigravityLs.updatedAt < HEARTBEAT_TTL_MS
   }
 
+  hasLiveAntigravitySidecar(): boolean {
+    if (!this.antigravityLs?.sidecarConnected) return false
+    return Date.now() - this.antigravityLs.updatedAt < 60_000
+  }
+
   hasLiveBridge(backend: BackendId): boolean {
     if (backend === 'antigravity' && this.hasLiveAntigravityLs()) return true
     const ts = this.backendHeartbeats.get(backend)
@@ -171,15 +231,65 @@ export class BridgeBus {
     this.backendHeartbeats.set(backend, Date.now())
   }
 
+  requestAbort(backend: BackendId, rawId: string): void {
+    const key = `${backend}:${rawId}`
+    this.abortDeadlines.set(key, Date.now() + ABORT_WINDOW_MS)
+    this.cancelPendingApproval(backend, rawId)
+  }
+
+  clearAbort(backend: BackendId, rawId: string): void {
+    this.abortDeadlines.delete(`${backend}:${rawId}`)
+  }
+
+  isAbortRequested(backend: BackendId, rawId: string): boolean {
+    const key = `${backend}:${rawId}`
+    const until = this.abortDeadlines.get(key)
+    if (!until) return false
+    if (Date.now() > until) {
+      this.abortDeadlines.delete(key)
+      return false
+    }
+    return true
+  }
+
   private captureLsFromBody(body: Record<string, unknown>): void {
     const addr = typeof body.lsAddress === 'string' ? body.lsAddress.trim() : ''
     const csrf = typeof body.csrfToken === 'string' ? body.csrfToken.trim() : ''
+    const agentApiExe = typeof body.agentApiExe === 'string' ? body.agentApiExe.trim() : ''
+    const fromSidecar = body.sidecar === true
     if (addr && csrf && LS_ADDR_RE.test(addr)) {
+      const prevExe = this.antigravityLs?.agentApiExe
+      const prevSidecar = this.antigravityLs?.address === addr ? this.antigravityLs.sidecarConnected : false
       this.antigravityLs = {
         address: addr,
         csrfToken: csrf,
+        agentApiExe: agentApiExe || prevExe,
+        sidecarConnected: fromSidecar || prevSidecar,
         updatedAt: Date.now(),
       }
+    }
+  }
+
+  private getEffectiveAntigravityHandle(): AntigravityLsHandle | null {
+    if (this.antigravityLs && Date.now() - this.antigravityLs.updatedAt < HEARTBEAT_TTL_MS) {
+      return this.antigravityLs
+    }
+    const envAddr = (process.env.ANTIGRAVITY_LS_ADDRESS ?? '').trim()
+    const envCsrf = (process.env.ANTIGRAVITY_CSRF_TOKEN ?? '').trim()
+    if (LS_ADDR_RE.test(envAddr) && envCsrf) {
+      return {
+        address: envAddr,
+        csrfToken: envCsrf,
+        agentApiExe: (process.env.ANTIGRAVITY_AGENTAPI_EXE ?? '').trim() || undefined,
+        updatedAt: Date.now(),
+      }
+    }
+    return null
+  }
+
+  private invalidateAntigravityHandleIfSame(address: string): void {
+    if (this.antigravityLs && this.antigravityLs.address === address) {
+      this.antigravityLs = null
     }
   }
 
@@ -187,13 +297,11 @@ export class BridgeBus {
   async callAntigravityConversationService(
     methodName: string,
     payload: Record<string, unknown>,
-  ): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> {
-    const envAddr = (process.env.ANTIGRAVITY_LS_ADDRESS ?? '').trim()
-    const envCsrf = (process.env.ANTIGRAVITY_CSRF_TOKEN ?? '').trim()
-    const handle = this.antigravityLs
-      ?? (LS_ADDR_RE.test(envAddr) && envCsrf ? { address: envAddr, csrfToken: envCsrf, updatedAt: Date.now() } : null)
+    timeoutMs = 5000,
+  ): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string; disconnected?: boolean }> {
+    const handle = this.getEffectiveAntigravityHandle()
     if (!handle) {
-      return { ok: false, error: 'Antigravity 语言服务尚未建立连接' }
+      return { ok: false, error: 'Antigravity 语言服务尚未建立连接', disconnected: true }
     }
     try {
       const res = await fetch(`http://${handle.address}/product.v1.ConversationService/${methodName}`, {
@@ -204,7 +312,7 @@ export class BridgeBus {
           'x-antigravity-csrf-token': handle.csrfToken,
         },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(4000),
+        signal: AbortSignal.timeout(timeoutMs),
       })
       const text = await res.text()
       if (!res.ok) {
@@ -222,8 +330,79 @@ export class BridgeBus {
       return { ok: true, data }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      return { ok: false, error: msg }
+      const lower = msg.toLowerCase()
+      const disconnected = lower.includes('econnrefused') || lower.includes('fetch failed') || lower.includes('connect')
+      if (disconnected) {
+        this.invalidateAntigravityHandleIfSame(handle.address)
+      }
+      return { ok: false, error: msg, disconnected }
     }
+  }
+
+  /** 调用官方 `agentapi` 命令行接口直连运行中的 Antigravity 桌面端 Language Server。 */
+  async callAntigravityAgentApi(
+    args: string[],
+    timeoutMs = 15_000,
+  ): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string; disconnected?: boolean }> {
+    const handle = this.getEffectiveAntigravityHandle()
+    if (!handle) {
+      return { ok: false, error: 'Antigravity 语言服务尚未建立连接', disconnected: true }
+    }
+    const target = resolveAntigravityAgentApiTarget(handle.agentApiExe)
+    if (!target) {
+      return { ok: false, error: '未找到本机 Antigravity agentapi 可执行文件' }
+    }
+    const fullArgs = [...target.prefixArgs, ...args]
+    return await new Promise((resolveCall) => {
+      execFile(
+        target.file,
+        fullArgs,
+        {
+          env: {
+            ...process.env,
+            ANTIGRAVITY_LS_ADDRESS: handle.address,
+            ANTIGRAVITY_CSRF_TOKEN: handle.csrfToken,
+          },
+          timeout: timeoutMs,
+          maxBuffer: 4 * 1024 * 1024,
+          windowsHide: true,
+        },
+        (err, stdout, stderr) => {
+          const outText = String(stdout ?? '').trim()
+          const errText = String(stderr ?? '').trim()
+          if (err) {
+            const combined = errText || outText || err.message
+            const lower = combined.toLowerCase()
+            const disconnected =
+              lower.includes('econnrefused')
+              || lower.includes('connectex')
+              || lower.includes('connection refused')
+              || lower.includes('actively refused')
+            if (disconnected) {
+              this.invalidateAntigravityHandleIfSame(handle.address)
+            }
+            resolveCall({ ok: false, error: combined.slice(0, 300), disconnected })
+            return
+          }
+          let data: Record<string, unknown> = {}
+          if (outText) {
+            try {
+              const parsed = JSON.parse(outText) as unknown
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                data = parsed as Record<string, unknown>
+                if (typeof data.error === 'string' && data.error.trim() !== '') {
+                  resolveCall({ ok: false, error: data.error.trim() })
+                  return
+                }
+              }
+            } catch {
+              // non-json stdout
+            }
+          }
+          resolveCall({ ok: true, data })
+        },
+      )
+    })
   }
 
   isSessionRunningViaBridge(backend: BackendId, rawId: string): boolean {
@@ -271,7 +450,12 @@ export class BridgeBus {
   }
 
   isBridgePath(path: string): boolean {
-    return path === '/api/bridge/event' || path === '/api/bridge/approve' || path === '/api/bridge/ping'
+    return (
+      path === '/api/bridge/event'
+      || path === '/api/bridge/approve'
+      || path === '/api/bridge/ping'
+      || path === '/api/bridge/heartbeat'
+    )
   }
 
   async tryHandle(req: IncomingMessage, res: ServerResponse, path: string, method: string): Promise<boolean> {
@@ -317,6 +501,11 @@ export class BridgeBus {
       : 'antigravity') as BackendId
     this.markBackendHeartbeat(backend)
 
+    if (path === '/api/bridge/heartbeat') {
+      send(res, 200, { ok: true, liveLs: this.hasLiveAntigravityLs() })
+      return true
+    }
+
     const rawId = pickFirstString(body, [
       'conversationId',
       'sessionId',
@@ -354,6 +543,7 @@ export class BridgeBus {
     const sessionKey = `${backend}:${rawId}`
     if (isStop) {
       this.liveSessions.set(sessionKey, { running: false, updatedAt: Date.now() })
+      this.clearAbort(backend, rawId)
     } else if (hookEvent && hookEvent.toLowerCase() !== 'sessionstart') {
       this.liveSessions.set(sessionKey, { running: true, toolName: toolName || undefined, updatedAt: Date.now() })
     }
@@ -377,8 +567,15 @@ export class BridgeBus {
       // isolate listener errors
     }
 
+    const abortRequested = !isStop && this.isAbortRequested(backend, rawId)
+
     if (path === '/api/bridge/event') {
-      send(res, 200, { ok: true })
+      send(res, 200, abortRequested ? { ok: true, abort: true, reason: '已在手机端中止本次执行' } : { ok: true })
+      return true
+    }
+
+    if (abortRequested) {
+      send(res, 200, { ok: true, gated: true, abort: true, decision: 'deny', reason: '已在手机端中止本次执行' })
       return true
     }
 

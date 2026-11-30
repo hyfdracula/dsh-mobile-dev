@@ -5,17 +5,23 @@
  * - 当配套 `agent-mobile-bridge` 插件就绪时，接入毫秒级 Hook 同步、远程工具审批与 `ConversationService`
  *   重命名/归档/置顶/删除会话（并内置本地 `.pbtxt` 兜底，桌面未启动时同样可用）。
  */
-import { existsSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { BridgeBus, BridgeHookEvent } from '../bridge/bridge-bus.ts'
+import { HttpError } from '../http-util.ts'
+import { atomicWriteSync, dshHome } from '../state.ts'
 import { cloneTaskSteps } from '../task-steps.ts'
 import { AcpSessionBackend, type AcpCliSpec } from './acp-backend.ts'
 import {
   clearAntigravityAborted,
   deleteAntigravityLocalArtifacts,
+  findAntigravityProjectIdForCwd,
   invalidateAntigravitySessionIndex,
   markAntigravityAborted,
+  MOBILE_ATT_MARKER,
+  MOBILE_MSG_MARKER,
   mutateAntigravityPbtxtAnnotation,
   probeAntigravityDiskActivity,
   readAntigravitySessionIndex,
@@ -34,6 +40,7 @@ import {
   type BackendModelOption,
   type BackendPendingAsk,
   type BackendSessionRow,
+  type BackendStreamEvent,
 } from './types.ts'
 
 export const ANTIGRAVITY_CAPABILITIES: BackendCapabilities = {
@@ -79,12 +86,186 @@ export class AntigravityBackend extends AcpSessionBackend {
   private readonly createdRawIds = new Set<string>()
   private readonly deletedRawIds = new Set<string>()
   private readonly phoneTurnBuffer = new Map<string, ChatMessage[]>()
+  private readonly pendingDrafts = new Map<string, { cwd: string; title: string; model: string; createdAt: number }>()
+  private readonly draftToReal = new Map<string, string>()
+  private readonly realToDraft = new Map<string, string>()
+  private readonly desktopWatchers = new Set<string>()
   private readonly rawVariantByKey = new Map<string, string>()
   private readonly groupedBaseIds = new Set<string>()
   private readonly defaultEffortByBase = new Map<string, string>()
+  private modelsBgRefreshing = false
 
   attachBridgeBus(bus: BridgeBus): void {
     this.bridgeBus = bus
+  }
+
+  private resolveRawId(rawId: string): string {
+    return this.draftToReal.get(rawId) ?? rawId
+  }
+
+  private emitAliased(rawId: string, ev: BackendStreamEvent): void {
+    const realId = this.resolveRawId(rawId)
+    this.emit(realId, ev)
+    const draftId = this.realToDraft.get(realId)
+    if (draftId && draftId !== realId) {
+      this.emit(draftId, ev)
+    }
+  }
+
+  private modelsCachePath(): string {
+    return join(dshHome(), 'antigravity-models-cache.json')
+  }
+
+  private readModelsDiskCache(): BackendModelOption[] {
+    try {
+      const p = this.modelsCachePath()
+      if (!existsSync(p)) return []
+      const parsed = JSON.parse(readFileSync(p, 'utf8')) as unknown
+      if (!parsed || typeof parsed !== 'object') return []
+      const items = (parsed as { models?: unknown }).models
+      if (!Array.isArray(items)) return []
+      const out: BackendModelOption[] = []
+      for (const x of items) {
+        if (!x || typeof x !== 'object') continue
+        const rec = x as Record<string, unknown>
+        const id = typeof rec.id === 'string' ? rec.id.trim() : ''
+        if (!id) continue
+        out.push({
+          id,
+          name: typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : id,
+          provider: this.id,
+          description: typeof rec.description === 'string' ? rec.description : undefined,
+        })
+      }
+      return out
+    } catch {
+      return []
+    }
+  }
+
+  private writeModelsDiskCache(raw: BackendModelOption[]): void {
+    if (raw.length === 0) return
+    try {
+      const clean = raw.map((m) => ({
+        id: m.id,
+        name: m.name,
+        description: m.description ?? undefined,
+      }))
+      atomicWriteSync(this.modelsCachePath(), `${JSON.stringify({ updatedAt: Date.now(), models: clean }, null, 2)}\n`)
+    } catch {
+      // ignore cache write failure
+    }
+  }
+
+  private savePhoneImagesForDesktop(images: BackendImageInput[]): string[] {
+    if (!images || images.length === 0) return []
+    const dir = join(dshHome(), 'mobile-uploads')
+    mkdirSync(dir, { recursive: true })
+    const saved: string[] = []
+    for (let i = 0; i < images.length; i++) {
+      const img = images[i]
+      if (!img?.data) continue
+      const mime = (img.mime || 'image/png').toLowerCase()
+      const ext = mime.includes('jpeg') || mime.includes('jpg')
+        ? 'jpg'
+        : mime.includes('webp')
+          ? 'webp'
+          : mime.includes('gif')
+            ? 'gif'
+            : 'png'
+      const fname = `ag-${String(Date.now())}-${randomUUID().slice(0, 6)}-${String(i + 1)}.${ext}`
+      const fullPath = join(dir, fname)
+      try {
+        writeFileSync(fullPath, Buffer.from(img.data, 'base64'))
+        saved.push(fullPath)
+      } catch {
+        // skip unreadable image payload
+      }
+    }
+    return saved
+  }
+
+  private formatDesktopPrompt(text: string, savedPaths: string[], wrapWithMobileMarker: boolean): string {
+    const parts: string[] = []
+    if (wrapWithMobileMarker) {
+      parts.push(MOBILE_MSG_MARKER)
+    }
+    const cleanText = text.trim()
+    if (cleanText) {
+      parts.push(cleanText)
+    }
+    if (savedPaths.length > 0) {
+      const list = savedPaths.map((p) => `- ${p}`).join('\n')
+      parts.push(`${MOBILE_ATT_MARKER}\n用户从手机端上传了以下图片/文件，请先调用 read_file 查看后再回复：\n${list}`)
+    }
+    return parts.join('\n')
+  }
+
+  /**
+   * 监测由手机直通 Antigravity 桌面端 Language Server 触发的回合运行状态，
+   * 桌面完成后立即触发 done 事件（驱动队列自动续发与 HMS Push 通知）。
+   */
+  private watchDesktopTurnCompletion(realId: string): void {
+    if (this.desktopWatchers.has(realId)) return
+    this.desktopWatchers.add(realId)
+    const startedAt = Date.now()
+    const maxWatchMs = 15 * 60 * 1000
+
+    void (async () => {
+      let sawRunning = false
+      let idleConsecutive = 0
+      try {
+        while (Date.now() - startedAt < maxWatchMs) {
+          await new Promise((r) => setTimeout(r, 900))
+          if (this.deletedRawIds.has(realId)) return
+
+          const lsRes = await this.bridgeBus?.callAntigravityConversationService(
+            'GetConversation',
+            { conversationId: realId },
+            4000,
+          )
+          const conv = (lsRes?.data?.conversation && typeof lsRes.data.conversation === 'object'
+            ? lsRes.data.conversation
+            : lsRes?.data) as Record<string, unknown> | undefined
+          const stateObj = conv?.state && typeof conv.state === 'object'
+            ? (conv.state as Record<string, unknown>)
+            : null
+          const runState = typeof stateObj?.runState === 'string' ? stateObj.runState : ''
+          const disk = probeAntigravityDiskActivity(realId)
+          const bridgeRunning = this.bridgeBus?.isSessionRunningViaBridge('antigravity', realId) === true
+
+          const currentlyRunning =
+            runState === 'RUN_STATE_RUNNING'
+            || runState === 'RUN_STATE_CANCELLING'
+            || disk.running
+            || bridgeRunning
+
+          if (currentlyRunning) {
+            sawRunning = true
+            idleConsecutive = 0
+            this.emitAliased(realId, { type: 'status', running: true })
+            continue
+          }
+
+          if (runState === 'RUN_STATE_IDLE' || (!lsRes?.ok && !disk.running)) {
+            const elapsed = Date.now() - startedAt
+            if (sawRunning || elapsed >= 3200) {
+              idleConsecutive += 1
+              if (idleConsecutive >= 2 || (sawRunning && runState === 'RUN_STATE_IDLE')) {
+                setAntigravityBridgeLiveHint(realId, { running: false })
+                const c = this.sessions.get(realId)
+                if (c) c.running = false
+                this.emitAliased(realId, { type: 'done', running: false })
+                this.triggerNotify(realId, 'done', 'completed')
+                return
+              }
+            }
+          }
+        }
+      } finally {
+        this.desktopWatchers.delete(realId)
+      }
+    })()
   }
 
   protected override normalizeModelsCatalog(raw: BackendModelOption[]): BackendModelOption[] {
@@ -249,7 +430,7 @@ export class AntigravityBackend extends AcpSessionBackend {
       // 若当前没有本机手机发起的 ACP 回合在跑，再发出桌面端完成通知
       if (!super.isRunning(ev.rawId)) {
         cache.running = false
-        this.emit(ev.rawId, { type: 'done', running: false })
+        this.emitAliased(ev.rawId, { type: 'done', running: false })
         this.triggerNotify(ev.rawId, 'done', ev.terminationReason === 'ERROR' ? 'error' : 'completed')
       }
       return
@@ -264,7 +445,7 @@ export class AntigravityBackend extends AcpSessionBackend {
         toolStatus: 'run',
       })
       // 桌面端执行工具时只驱动磁盘快照刷新，避免在 routes/backends.ts 生成第二个冲突的 liveAssistant 气泡
-      this.emit(ev.rawId, { type: 'status', running: true })
+      this.emitAliased(ev.rawId, { type: 'status', running: true })
       return
     }
 
@@ -275,26 +456,27 @@ export class AntigravityBackend extends AcpSessionBackend {
         toolName: ev.toolName,
         toolStatus: ev.error ? 'err' : 'ok',
       })
-      this.emit(ev.rawId, { type: 'status', running: true })
+      this.emitAliased(ev.rawId, { type: 'status', running: true })
       return
     }
 
     setAntigravityBridgeLiveHint(ev.rawId, { running: true })
-    this.emit(ev.rawId, { type: 'status', running: true })
+    this.emitAliased(ev.rawId, { type: 'status', running: true })
   }
 
   handleBridgeApprovalChanged(rawId: string, ask: BackendPendingAsk | null): void {
-    this.emit(rawId, { type: 'ask', asking: ask !== null, ask })
+    this.emitAliased(rawId, { type: 'ask', asking: ask !== null, ask })
     if (ask !== null) {
       this.triggerNotify(rawId, 'asking')
     }
   }
 
   private triggerNotify(rawId: string, kind: 'done' | 'asking', status?: string): void {
-    const title = this.sessions.get(rawId)?.title || this.defaultSessionTitle(false)
+    const realId = this.resolveRawId(rawId)
+    const title = this.sessions.get(realId)?.title || this.defaultSessionTitle(false)
     const hook = (this as unknown as { notifyHook?: ((e: { sessionId: string; title: string; kind: 'done' | 'asking'; status?: string }) => void) | null }).notifyHook
     try {
-      hook?.({ sessionId: formatSessionId(this.id, rawId), title, kind, status })
+      hook?.({ sessionId: formatSessionId(this.id, realId), title, kind, status })
     } catch {
       // isolate notify errors
     }
@@ -305,29 +487,66 @@ export class AntigravityBackend extends AcpSessionBackend {
   }
 
   protected override autoInitForList(): boolean {
-    return true
+    return false
   }
 
   override isRunning(rawId: string): boolean {
-    if (super.isRunning(rawId)) return true
-    if (this.bridgeBus?.isSessionRunningViaBridge('antigravity', rawId)) return true
-    return probeAntigravityDiskActivity(rawId).running
+    const realId = this.resolveRawId(rawId)
+    if (this.pendingDrafts.has(realId)) return false
+    if (super.isRunning(realId)) return true
+    if (this.bridgeBus?.isSessionRunningViaBridge('antigravity', realId)) return true
+    return probeAntigravityDiskActivity(realId).running
   }
 
   override getAsk(rawId: string): BackendAskState {
-    const bridgeAsk = this.bridgeBus?.getPendingApproval('antigravity', rawId) ?? null
+    const realId = this.resolveRawId(rawId)
+    const bridgeAsk = this.bridgeBus?.getPendingApproval('antigravity', realId) ?? null
     if (bridgeAsk) return { pending: bridgeAsk }
-    return super.getAsk(rawId)
+    return super.getAsk(realId)
   }
 
   override async answerAsk(rawId: string, askId: string, answers: Record<string, string>): Promise<boolean> {
-    if (this.bridgeBus?.answerPendingApproval('antigravity', rawId, askId, answers)) {
+    const realId = this.resolveRawId(rawId)
+    if (this.bridgeBus?.answerPendingApproval('antigravity', realId, askId, answers)) {
       return true
     }
-    return await super.answerAsk(rawId, askId, answers)
+    return await super.answerAsk(realId, askId, answers)
   }
 
   override async createSession(cwd: string, opts?: { title?: string; model?: string }): Promise<BackendSessionRow> {
+    if (this.bridgeBus?.hasLiveAntigravityLs()) {
+      const draftId = `draft-${randomUUID().slice(0, 12)}`
+      const cleanCwd = cwd.trim() || homedir()
+      const cleanTitle = (opts?.title ?? '').trim() || this.defaultSessionTitle(true)
+      const cleanModel = (opts?.model ?? '').trim()
+      const now = Date.now()
+      this.pendingDrafts.set(draftId, {
+        cwd: cleanCwd,
+        title: (opts?.title ?? '').trim(),
+        model: cleanModel,
+        createdAt: now,
+      })
+      const cache = this.getOrCreateCache(draftId, cleanCwd, cleanTitle)
+      cache.updatedAt = now
+      cache.loaded = true
+      if (cleanModel) {
+        cache.model = cleanModel
+        cache.pinnedModel = cleanModel
+        cache.pinnedModelAt = now
+      }
+      const pm = this.presentModelSelection(cleanModel)
+      return {
+        id: formatSessionId(this.id, draftId),
+        rawId: draftId,
+        backend: this.id,
+        title: cleanTitle,
+        cwd: this.isSameDirPath(cleanCwd, homedir()) ? '' : cleanCwd,
+        updatedAt: now,
+        running: false,
+        asking: false,
+        model: pm.model ? { provider: this.id, model: pm.model, reasoningEffort: pm.reasoningEffort } : null,
+      }
+    }
     const row = await super.createSession(cwd, opts)
     this.createdRawIds.add(row.rawId)
     this.deletedRawIds.delete(row.rawId)
@@ -339,64 +558,221 @@ export class AntigravityBackend extends AcpSessionBackend {
     text: string,
     opts?: { images?: BackendImageInput[]; model?: string; cwd?: string },
   ): Promise<{ ok: boolean; runId?: string; status?: string }> {
-    clearAntigravityAborted(rawId)
-    this.deletedRawIds.delete(rawId)
-    return await super.sendMessage(rawId, text, opts)
+    const realId = this.resolveRawId(rawId)
+    clearAntigravityAborted(realId)
+    this.bridgeBus?.clearAbort('antigravity', realId)
+    this.deletedRawIds.delete(realId)
+
+    const imgList = opts?.images ?? []
+    const imgSummary = imgList.length === 1
+      ? '[已附带 1 张图片]'
+      : (imgList.length > 1 ? `[已附带 ${String(imgList.length)} 张图片]` : '')
+    const optimisticUserText = text.trim()
+      ? (imgSummary ? `${text.trim()}\n${imgSummary}` : text.trim())
+      : imgSummary
+
+    // 路径 A：手机新建的待发草稿会话 -> 首次发送直接经桌面官方 ConversationService/CreateConversation 落盘运行
+    const draft = this.pendingDrafts.get(rawId)
+    if (draft) {
+      if (this.bridgeBus?.hasLiveAntigravityLs()) {
+        const savedPaths = this.savePhoneImagesForDesktop(imgList)
+        const promptText = this.formatDesktopPrompt(text, savedPaths, false)
+        const draftCache = this.sessions.get(rawId)
+        const effectiveCwd = (opts?.cwd ?? '').trim() || draft.cwd
+        const projectId = findAntigravityProjectIdForCwd(effectiveCwd)
+        const chosenRawModel = (opts?.model ?? '').trim() || draftCache?.pinnedModel || draft.model || ''
+        const resolvedModel = chosenRawModel ? this.resolveModelTarget(chosenRawModel).acpModelId : ''
+
+        const payload: Record<string, unknown> = {
+          prompt: [{ text: promptText }],
+        }
+        if (projectId) payload.projectId = projectId
+        if (draft.title) payload.title = draft.title
+        if (resolvedModel) payload.model = resolvedModel
+
+        const created = await this.bridgeBus.callAntigravityConversationService('CreateConversation', payload, 12_000)
+        const convObj = created.data?.conversation && typeof created.data.conversation === 'object'
+          ? (created.data.conversation as Record<string, unknown>)
+          : null
+        const newCid = typeof convObj?.id === 'string' ? convObj.id.trim() : ''
+        if (created.ok && newCid) {
+          this.draftToReal.set(rawId, newCid)
+          this.realToDraft.set(newCid, rawId)
+          this.pendingDrafts.delete(rawId)
+          this.createdRawIds.add(newCid)
+          invalidateAntigravitySessionIndex()
+
+          const realCache = this.getOrCreateCache(newCid, effectiveCwd, draft.title || draftCache?.title)
+          realCache.updatedAt = Date.now()
+          if (resolvedModel) {
+            realCache.model = resolvedModel
+            realCache.pinnedModel = resolvedModel
+            realCache.pinnedModelAt = Date.now()
+          }
+          if (optimisticUserText) {
+            this.onPhoneTurnMessage(newCid, {
+              seq: 1,
+              role: 'user',
+              text: optimisticUserText,
+              time: Date.now(),
+            })
+          }
+          setAntigravityBridgeLiveHint(newCid, { running: true })
+          this.emitAliased(newCid, { type: 'status', running: true })
+          this.watchDesktopTurnCompletion(newCid)
+          return { ok: true, runId: `ag-desktop-${randomUUID().slice(0, 8)}`, status: 'desktop-synced' }
+        }
+      }
+
+      // 桌面端已关闭或直通失败：自动退回本地 ACP 进程建会话并续发
+      const acpRow = await super.createSession(draft.cwd, {
+        title: draft.title || undefined,
+        model: (opts?.model ?? '').trim() || draft.model || undefined,
+      })
+      this.draftToReal.set(rawId, acpRow.rawId)
+      this.realToDraft.set(acpRow.rawId, rawId)
+      this.pendingDrafts.delete(rawId)
+      this.createdRawIds.add(acpRow.rawId)
+      return await super.sendMessage(acpRow.rawId, text, opts)
+    }
+
+    // 路径 B：已有桌面会话 + Antigravity 桌面端在线 -> 直接经官方 `agentapi send-message` 投递进桌面 Language Server
+    if (this.bridgeBus?.hasLiveAntigravityLs()) {
+      const savedPaths = this.savePhoneImagesForDesktop(imgList)
+      const wrapped = this.formatDesktopPrompt(text, savedPaths, true)
+      const apiRes = await this.bridgeBus.callAntigravityAgentApi(
+        ['send-message', '--title=Agent Mobile', realId, wrapped],
+        15_000,
+      )
+      if (apiRes.ok) {
+        const cache = this.getOrCreateCache(realId, opts?.cwd)
+        cache.updatedAt = Date.now()
+        if (optimisticUserText) {
+          this.onPhoneTurnMessage(realId, {
+            seq: cache.messages.length + 1,
+            role: 'user',
+            text: optimisticUserText,
+            time: Date.now(),
+          })
+        }
+        setAntigravityBridgeLiveHint(realId, { running: true })
+        this.emitAliased(realId, { type: 'status', running: true })
+        this.watchDesktopTurnCompletion(realId)
+        return { ok: true, runId: `ag-desktop-${randomUUID().slice(0, 8)}`, status: 'desktop-synced' }
+      }
+      // 桌面端刚好退出或连接失效：降级到离线 ACP 通道继续完成投递
+    }
+
+    return await super.sendMessage(realId, text, opts)
   }
 
   override async abort(rawId: string): Promise<boolean> {
-    markAntigravityAborted(rawId)
-    this.bridgeBus?.cancelPendingApproval('antigravity', rawId)
-    return await super.abort(rawId)
+    const realId = this.resolveRawId(rawId)
+    markAntigravityAborted(realId)
+    this.bridgeBus?.requestAbort('antigravity', realId)
+    setAntigravityBridgeLiveHint(realId, { running: false })
+    const acpAborted = super.isRunning(realId) ? await super.abort(realId) : false
+    if (!acpAborted) {
+      const c = this.sessions.get(realId)
+      if (c) c.running = false
+      this.emitAliased(realId, { type: 'done', running: false })
+    }
+    return true
+  }
+
+  override async setModel(rawId: string, model: string, reasoningEffort?: string): Promise<boolean> {
+    const draft = this.pendingDrafts.get(rawId)
+    if (draft) {
+      const target = this.resolveModelTarget(model, reasoningEffort)
+      draft.model = target.acpModelId
+      const cache = this.getOrCreateCache(rawId, draft.cwd, draft.title)
+      cache.model = target.acpModelId
+      cache.pinnedModel = target.acpModelId
+      cache.pinnedEffort = target.thoughtLevel ?? ''
+      cache.pinnedModelAt = Date.now()
+      return true
+    }
+    const realId = this.resolveRawId(rawId)
+    if (this.bridgeBus?.hasLiveAntigravityLs() && !super.isRunning(realId)) {
+      throw new HttpError(
+        400,
+        'Antigravity 桌面直连同步模式下，已有会话沿用桌面端选定模型；如需更换请在 Antigravity 桌面端切换，或在手机新建会话时指定模型',
+      )
+    }
+    return await super.setModel(realId, model, reasoningEffort)
   }
 
   async renameSession(rawId: string, title: string): Promise<boolean> {
     const cleanTitle = title.trim()
     if (!cleanTitle) return false
+    const draft = this.pendingDrafts.get(rawId)
+    if (draft) {
+      draft.title = cleanTitle
+      const cache = this.sessions.get(rawId)
+      if (cache) cache.title = cleanTitle
+      return true
+    }
+    const realId = this.resolveRawId(rawId)
     const lsRes = await this.bridgeBus?.callAntigravityConversationService('UpdateConversation', {
-      conversationId: rawId,
+      conversationId: realId,
       annotations: { title: cleanTitle },
     })
-    const localOk = mutateAntigravityPbtxtAnnotation(rawId, { title: cleanTitle })
-    const cache = this.sessions.get(rawId)
+    const localOk = mutateAntigravityPbtxtAnnotation(realId, { title: cleanTitle })
+    const cache = this.sessions.get(realId)
     if (cache) cache.title = cleanTitle
     invalidateAntigravitySessionIndex()
     return Boolean(lsRes?.ok || localOk)
   }
 
   async archiveSession(rawId: string, archived: boolean): Promise<boolean> {
+    if (this.pendingDrafts.has(rawId)) {
+      if (archived) {
+        this.pendingDrafts.delete(rawId)
+        this.sessions.delete(rawId)
+      }
+      return true
+    }
+    const realId = this.resolveRawId(rawId)
     const lsRes = await this.bridgeBus?.callAntigravityConversationService('UpdateConversation', {
-      conversationId: rawId,
+      conversationId: realId,
       annotations: { archived },
     })
-    const localOk = mutateAntigravityPbtxtAnnotation(rawId, { archived })
+    const localOk = mutateAntigravityPbtxtAnnotation(realId, { archived })
     if (archived) {
-      this.createdRawIds.delete(rawId)
+      this.createdRawIds.delete(realId)
     }
     invalidateAntigravitySessionIndex()
     return Boolean(lsRes?.ok || localOk)
   }
 
   async pinSession(rawId: string, pinned: boolean): Promise<boolean> {
+    if (this.pendingDrafts.has(rawId)) return true
+    const realId = this.resolveRawId(rawId)
     const lsRes = await this.bridgeBus?.callAntigravityConversationService('UpdateConversation', {
-      conversationId: rawId,
+      conversationId: realId,
       annotations: { pinned },
     })
-    const localOk = mutateAntigravityPbtxtAnnotation(rawId, { pinned })
+    const localOk = mutateAntigravityPbtxtAnnotation(realId, { pinned })
     invalidateAntigravitySessionIndex()
     return Boolean(lsRes?.ok || localOk)
   }
 
   async deleteSession(rawId: string): Promise<boolean> {
-    await this.abort(rawId).catch(() => false)
+    if (this.pendingDrafts.has(rawId)) {
+      this.pendingDrafts.delete(rawId)
+      this.sessions.delete(rawId)
+      return true
+    }
+    const realId = this.resolveRawId(rawId)
+    await this.abort(realId).catch(() => false)
     const lsRes = await this.bridgeBus?.callAntigravityConversationService('DeleteConversation', {
-      conversationId: rawId,
+      conversationId: realId,
     })
-    const localOk = deleteAntigravityLocalArtifacts(rawId)
-    this.sessions.delete(rawId)
-    this.phoneTurnBuffer.delete(rawId)
-    this.createdRawIds.delete(rawId)
-    this.deletedRawIds.add(rawId)
+    const localOk = deleteAntigravityLocalArtifacts(realId)
+    this.sessions.delete(realId)
+    this.phoneTurnBuffer.delete(realId)
+    this.createdRawIds.delete(realId)
+    this.deletedRawIds.add(realId)
     invalidateAntigravitySessionIndex()
     return Boolean(lsRes?.ok || localOk)
   }
@@ -410,14 +786,16 @@ export class AntigravityBackend extends AcpSessionBackend {
 
   override async listSessions(limit = 40, opts?: { includeArchived?: boolean }): Promise<BackendSessionRow[]> {
     const includeArchived = opts?.includeArchived === true
-    // 先取足量原始列表，避免桌面端大量已归档历史会话把当前活跃会话挤出 limit 截断
-    const rawRows = await super.listSessions(Math.max(limit * 5, 200))
     const index = readAntigravitySessionIndex()
     const home = homedir()
     const byId = new Map<string, BackendSessionRow>()
 
+    // 磁盘索引已有会话且 ACP 子进程未启动时，不再主动冷启冗余 `agy acp` 进程（省内存且避免争抢 SQLite）
+    const shouldQueryAcp = index.size === 0 || this.client !== null
+    const rawRows = shouldQueryAcp ? await super.listSessions(Math.max(limit * 5, 200)) : []
+
     for (const row of rawRows) {
-      if (this.deletedRawIds.has(row.rawId)) continue
+      if (this.deletedRawIds.has(row.rawId) || this.draftToReal.has(row.rawId)) continue
       const meta = index.get(row.rawId)
       const inMemRunning = super.isRunning(row.rawId)
       const isCreatedHere = this.createdRawIds.has(row.rawId)
@@ -429,6 +807,32 @@ export class AntigravityBackend extends AcpSessionBackend {
         if (!includeArchived) continue
       }
       byId.set(row.rawId, row)
+    }
+
+    // 保留尚未发首条消息的手机端草稿会话（30 分钟内）
+    const draftCutoff = Date.now() - 30 * 60 * 1000
+    for (const [draftId, draft] of this.pendingDrafts.entries()) {
+      if (draft.createdAt < draftCutoff) {
+        this.pendingDrafts.delete(draftId)
+        this.sessions.delete(draftId)
+        continue
+      }
+      if (byId.has(draftId)) continue
+      const cache = this.sessions.get(draftId)
+      const pm = this.presentModelSelection(cache?.pinnedModel || draft.model || '')
+      byId.set(draftId, {
+        id: formatSessionId(this.id, draftId),
+        rawId: draftId,
+        backend: this.id,
+        title: cache?.title || draft.title || this.defaultSessionTitle(true),
+        cwd: this.isSameDirPath(draft.cwd, home) ? '' : draft.cwd,
+        updatedAt: cache?.updatedAt || draft.createdAt,
+        running: false,
+        asking: false,
+        archived: false,
+        pinned: false,
+        model: pm.model ? { provider: this.id, model: pm.model, reasoningEffort: pm.reasoningEffort } : null,
+      })
     }
 
     // 补充桌面端 conversation_summaries.db 中存在但 ACP 列表暂未返回的会话
@@ -541,9 +945,27 @@ export class AntigravityBackend extends AcpSessionBackend {
     rawId: string,
     opts?: { limit?: number; offset?: number; compact?: boolean },
   ): Promise<BackendMessagesResult> {
-    const cache = this.getOrCreateCache(rawId)
-    const disk = readAntigravityTranscript(rawId)
-    const bridgeRunning = this.bridgeBus?.isSessionRunningViaBridge('antigravity', rawId) === true
+    const draft = this.pendingDrafts.get(rawId)
+    if (draft) {
+      const cache = this.getOrCreateCache(rawId, draft.cwd, draft.title)
+      const presented = this.presentModelSelection(cache.pinnedModel || cache.model || draft.model || '')
+      return {
+        messages: [],
+        total: 0,
+        hasMore: false,
+        model: presented.model || undefined,
+        reasoningEffort: presented.reasoningEffort || undefined,
+        cwd: cache.cwd,
+        running: false,
+        asking: false,
+        tasks: [],
+      }
+    }
+
+    const realId = this.resolveRawId(rawId)
+    const cache = this.getOrCreateCache(realId)
+    const disk = readAntigravityTranscript(realId)
+    const bridgeRunning = this.bridgeBus?.isSessionRunningViaBridge('antigravity', realId) === true
     if (disk !== null && disk.messages.length > 0) {
       // 用户在手机显式切换并固定了模型时，只有桌面端确实执行了更新的回合才允许被 disk.model 覆盖
       const allowDiskModel =
@@ -562,8 +984,8 @@ export class AntigravityBackend extends AcpSessionBackend {
       const merged = disk.messages.slice()
       const running = cache.running || disk.running || bridgeRunning
 
-      // 合并手机经 ACP 发出但尚未写入 transcript_full.jsonl 的回合，防止退出重进聊天后消息消失
-      const buffered = this.phoneTurnBuffer.get(rawId)
+      // 合并手机刚发出但尚未落盘到 transcript_full.jsonl 的回合，防止退出重进或首秒刷盘延迟丢失消息
+      const buffered = this.phoneTurnBuffer.get(realId)
       if (buffered && buffered.length > 0) {
         const recentDisk = merged.slice(-16)
         const unmatched: ChatMessage[] = []
@@ -583,12 +1005,12 @@ export class AntigravityBackend extends AcpSessionBackend {
             unmatched.push(pm)
           }
         }
-        if (unmatched.length === 0 && !cache.running) {
-          this.phoneTurnBuffer.delete(rawId)
-        } else {
+        if (unmatched.length === 0 && !running) {
+          this.phoneTurnBuffer.delete(realId)
+        } else if (unmatched.length > 0) {
           // 若末尾是占位空助手气泡，先移除再按序补齐真实手机回合
           const lastM = merged[merged.length - 1]
-          if (lastM && lastM.role === 'assistant' && lastM.text.trim() === '' && unmatched.length > 0) {
+          if (lastM && lastM.role === 'assistant' && lastM.text.trim() === '') {
             merged.pop()
           }
           for (const u of unmatched) {
@@ -596,6 +1018,16 @@ export class AntigravityBackend extends AcpSessionBackend {
               ...u,
               seq: merged.length + 1,
               tools: u.tools ? u.tools.map((t) => ({ ...t })) : undefined,
+            })
+          }
+          if (running) {
+            merged.push({
+              seq: merged.length + 1,
+              role: 'assistant',
+              text: '',
+              thinking: '正在桌面端处理你的消息…',
+              tools: [],
+              time: Date.now(),
             })
           }
         }
@@ -629,13 +1061,47 @@ export class AntigravityBackend extends AcpSessionBackend {
         reasoningEffort: presented.reasoningEffort || undefined,
         cwd: cache.cwd,
         running,
-        asking: this.getAsk(rawId).pending !== null,
+        asking: this.getAsk(realId).pending !== null,
         tasks,
         context: disk.context,
         stats: disk.stats,
       }
     }
-    const baseRes = await super.getMessages(rawId, opts)
+
+    // 刚由手机经桌面 CreateConversation 发起但 transcript_full.jsonl 首帧尚未落盘的 1~2 秒窗口
+    const bufferedOnly = this.phoneTurnBuffer.get(realId)
+    if (bufferedOnly && bufferedOnly.length > 0) {
+      const running = cache.running || bridgeRunning || this.desktopWatchers.has(realId)
+      const out = bufferedOnly.map((m, i) => ({
+        ...m,
+        seq: i + 1,
+        tools: m.tools ? m.tools.map((t) => ({ ...t })) : undefined,
+      }))
+      if (running && out[out.length - 1]?.role === 'user') {
+        out.push({
+          seq: out.length + 1,
+          role: 'assistant',
+          text: '',
+          thinking: '正在桌面端启动新会话…',
+          tools: [],
+          time: Date.now(),
+        })
+      }
+      const presented = this.presentModelSelection(cache.pinnedModel || cache.model || '')
+      return {
+        messages: out,
+        total: out.length,
+        hasMore: false,
+        model: presented.model || undefined,
+        reasoningEffort: presented.reasoningEffort || undefined,
+        cwd: cache.cwd,
+        running,
+        asking: this.getAsk(realId).pending !== null,
+        tasks: cloneTaskSteps(cache.tasks),
+      }
+    }
+
+    const baseRes = await super.getMessages(realId, opts)
     const presented = this.presentModelSelection(cache.pinnedModel || baseRes.model || '')
     return {
       ...baseRes,
@@ -644,9 +1110,138 @@ export class AntigravityBackend extends AcpSessionBackend {
     }
   }
 
+  override async listModels(): Promise<BackendModelOption[]> {
+    if (this.cachedModels.length > 0) return this.cachedModels
+    const diskCached = this.readModelsDiskCache()
+    if (diskCached.length > 0) {
+      this.cachedModels = this.normalizeModelsCatalog(diskCached)
+      // 若已有运行中的 ACP 客户端，后台静默刷新一次模型列表（不主动拉起冗余进程）
+      if (this.client && !this.modelsBgRefreshing) {
+        this.modelsBgRefreshing = true
+        void this.listModelsViaAcp()
+          .then((fresh) => {
+            if (fresh.length > 0) {
+              this.cachedModels = this.normalizeModelsCatalog(fresh)
+            }
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            this.modelsBgRefreshing = false
+          })
+      }
+      return this.cachedModels
+    }
+    return await super.listModels()
+  }
+
+  /**
+   * 优先通过 `agy acp --app-data-dir antigravity` 对已有会话调用轻量的 `session/resume`
+   * 获取完整模型目录（不重放历史、不改会话时间戳，且彻底避免运行 `agy models` 重建桌面端的 `CLI Project`）。
+   */
+  private async listModelsViaAcp(): Promise<BackendModelOption[]> {
+    const spec = this.ensureSpec()
+    if (!spec) return []
+    let client: ReturnType<AntigravityBackend['ensureClient']>
+    try {
+      client = this.ensureClient()
+    } catch {
+      return []
+    }
+
+    const candidates: Array<{ rawId: string; cwd: string }> = []
+    const seen = new Set<string>()
+    const pushCandidate = (rawId: string, cwd: string): void => {
+      const rid = this.resolveRawId(rawId)
+      if (!rid || this.pendingDrafts.has(rid) || seen.has(rid) || this.deletedRawIds.has(rid)) return
+      seen.add(rid)
+      candidates.push({ rawId: rid, cwd: cwd.trim() || homedir() })
+    }
+
+    const cachedList = [...this.sessions.values()].sort((a, b) => b.updatedAt - a.updatedAt)
+    for (const s of cachedList) {
+      pushCandidate(s.rawId, s.cwd)
+      if (candidates.length >= 2) break
+    }
+
+    if (candidates.length < 2) {
+      const idx = readAntigravitySessionIndex()
+      const entries = [...idx.values()]
+        .filter((e) => !e.archived && !e.killed && !e.isSubagent && !e.isOrphanStub)
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+      for (const e of entries) {
+        const cwd = e.workspaceUri ? this.normalizeSessionCwd(e.workspaceUri) : homedir()
+        pushCandidate(e.rawId, cwd)
+        if (candidates.length >= 2) break
+      }
+    }
+
+    if (candidates.length === 0) {
+      try {
+        const listed = await client.listSessions()
+        for (const item of listed) {
+          const rawId =
+            typeof item.sessionId === 'string'
+              ? item.sessionId
+              : typeof item.id === 'string'
+                ? item.id
+                : ''
+          const cwdRaw =
+            typeof item.cwd === 'string'
+              ? item.cwd
+              : typeof item.directory === 'string'
+                ? item.directory
+                : ''
+          pushCandidate(rawId, cwdRaw ? this.normalizeSessionCwd(cwdRaw) : homedir())
+          if (candidates.length >= 2) break
+        }
+      } catch {
+        return []
+      }
+    }
+
+    for (const cand of candidates) {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          const res = await client.resumeSession(cand.rawId, cand.cwd)
+          const existing = this.sessions.get(cand.rawId)
+          if (existing) {
+            existing.boundToProcess = true
+            if (!existing.pinnedModel && res.models && typeof res.models === 'object') {
+              const cur = (res.models as Record<string, unknown>).currentModelId
+              if (typeof cur === 'string' && cur.trim() !== '') {
+                existing.model = cur.trim()
+              }
+            }
+          }
+          const extracted = this.extractModelsFromRaw(res)
+          if (extracted.length > 0) {
+            this.writeModelsDiskCache(extracted)
+            return extracted
+          }
+          // `agy acp` 刚冷启完成后的前几秒 OAuth 异步拉取模型尚未落缓存，短等重试
+          if (attempt < 4) {
+            await new Promise((r) => setTimeout(r, 1500))
+            continue
+          }
+          break
+        } catch {
+          break
+        }
+      }
+    }
+    return []
+  }
+
   protected override async listModelsViaCliFallback(): Promise<BackendModelOption[]> {
+    const fromAcp = await this.listModelsViaAcp()
+    if (fromAcp.length > 0) return fromAcp
+
+    // 仅当本机尚无任何 Antigravity 历史会话或 ACP 未返回模型时，才降级调用 `agy models`，
+    // 并记录调用前 `default-cli-project.json` 是否存在，结束后清理副产物防止桌面端冒出 `CLI Project`。
     const spec = this.ensureSpec()
     if (!spec || spec.args[0] !== 'acp') return []
+    const cliProjectPath = join(homedir(), '.gemini', 'config', 'projects', 'default-cli-project.json')
+    const cliProjectExisted = existsSync(cliProjectPath)
     return await new Promise<BackendModelOption[]>((resolveModels) => {
       let out = ''
       let done = false
@@ -654,6 +1249,16 @@ export class AntigravityBackend extends AcpSessionBackend {
         if (done) return
         done = true
         clearTimeout(timer)
+        if (!cliProjectExisted && existsSync(cliProjectPath)) {
+          try {
+            unlinkSync(cliProjectPath)
+          } catch {
+            // ignore best-effort cleanup failure
+          }
+        }
+        if (items.length > 0) {
+          this.writeModelsDiskCache(items)
+        }
         resolveModels(items)
       }
       const child = spawnCli(spec.cli, ['models'])

@@ -65,7 +65,7 @@
 | 引擎 ID | 发现与历史读取方式 | 实时执行与管理通道 | 配套增强桥接（可选） |
 | :--- | :--- | :--- | :--- |
 | `dsh` | 增量解压 `~/.dsh/sessions/**/session.v4.jsonl.zstd` + `ctl.list()` 内存投影 | DSH `sessionController` 原生接口 + `220ms` SSE 增量推送 | 原生内置，无需外部 Hook |
-| `antigravity` | 优先增量读取 `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript_full.jsonl`（24 MiB 窗口，消除紧凑日志截断）+ 只读 SQLite `conversations/<id>.db`（3.5s 运行态防抖）+ `annotations/*.pbtxt` | `agy acp --app-data-dir antigravity --dangerously-skip-permissions` + `agy models` 基础模型/推理强度分组 + 官方 `ConversationService`（回退 `.pbtxt`）+ 手机回合双源缓冲兜底 | `~/.gemini/config/plugins/agent-mobile-bridge/`（上报 `LS_ADDRESS`/`CSRF` 与单源实时工具提示） |
+| `antigravity` | 优先增量读取 `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript_full.jsonl`（24 MiB 窗口，识别 `[Agent Mobile 手机消息]` 还原用户气泡）+ 只读 SQLite `conversations/<id>.db`（3.5s 运行态防抖）+ `annotations/*.pbtxt` | 桌面在线时直通官方 `agentapi send-message`（续聊）与 `ConversationService/CreateConversation`（草稿别名建会话归入对应 Project）+ Hook 远程中止；桌面离线自动降级 `agy acp --app-data-dir antigravity`；模型目录走 `~/.dsh/antigravity-models-cache.json` + ACP `session/resume` | `~/.gemini/config/plugins/agent-mobile-bridge/`（常驻 Sidecar `mobile-relay` 心跳上报 `LS_ADDRESS`/`CSRF`/`agentApiExe` + `PreInvocation`/`PostInvocation`/`PreToolUse`/`PostToolUse`/`Stop` 钩子） |
 | `codex` | `thread/list`（含已归档）+ `thread/read` + rollout token 统计 | 优先池化复用 `codex --enable codex_hooks app-server --listen ws://127.0.0.1:0 --ws-auth capability-token`（`/healthz` 探活，回退 `stdio`） | `~/.codex/hooks.json` 无损合并（实时事件 + 手机远程审批） |
 | `claude` | 扫描 `~/.claude/projects/**/*.jsonl`（按 `mtime:size` 缓存摘要）+ `externalSessionMeta` | `claude -p --output-format stream-json --verbose --include-partial-messages --resume <id>` | `~/.claude/settings.json` 无损合并 `hooks`（桌面终端同步 + 远程审批） |
 | `opencode` | 优先调 `opencode serve` REST `/session`，回退 CLI/ACP | 按需拉起复用 `opencode serve --port 0 --hostname 127.0.0.1 --pure`（Basic 随机密码 + 15 分钟空闲回收，回退 ACP） | `~/.config/opencode/plugins/agent-mobile-bridge.js`（兼容 v1/v2 插件签名） |
@@ -173,7 +173,7 @@
     - **现象**：聊天输入框导入图片后退出对话再重进，待发图片全部消失；部分回复中出现裸露的 `<https://...>`、`<br>`、`&lt;` 或 `<truncated N bytes>`。
     - **根因与解法**：`ChatPage` 的 `pendImgs` / `pendFiles` 必须接入 `Drafts.ets`（内存即时缓存 + `filesDir/draft_att/` 按会话 JSON 落盘，LRU 上限 12 会话），跨全部引擎退出重进自动恢复、发送成功后清空；`Md.ets` 必须补齐 GFM 自动链接（`<https://...>` / `<mailto:...>`）、`<br>`/`<br/>` 换行、行内代码外 HTML 实体解码及 `<truncated N bytes>` 兜底清理。
 
-### 5.2 Windows 电脑端网关与多引擎十一大深坑
+### 5.2 Windows 电脑端网关与多引擎十三大深坑
 
 1. **Windows CLI 子进程派生与进程树清理坑**
    - Windows 下 npm 全局命令多为 `.cmd` / `.ps1` 批处理包装，直接 `child_process.spawn('claude', ...)` 会报 `ENOENT` 或 `EINVAL`；所有外部 CLI 必须经 `gateway/src/backends/process-util.ts` 的 `resolveCliCommand` 解析真实入口并经 `spawnCli` 启动，中断或超时回收必须调用 `killProcessTree`（`taskkill /T /F`）清理整棵子进程树。
@@ -188,8 +188,8 @@
    - **会话目录对齐与 `agy models` 参数差异**：启动 `agy acp` 必须检测 `~/.gemini/antigravity` 并自动传入 `--app-data-dir antigravity`，否则手机新建或续聊会落入空白默认目录；但 **`agy models` 不接受 `--app-data-dir` 参数**（传入会直接退出码 1 返回空列表），拉取模型目录时必须仅执行 `agy models`。
    - **优先读取全量转录 `transcript_full.jsonl`**：紧凑版 `transcript.jsonl` 会在长回复正文里写入字面量 `<truncated N bytes>` 导致手机端显示残缺 `<>` 片段；`antigravity-transcript.ts` 必须优先读取 `transcript_full.jsonl`（窗口 `24 MiB`，中段定位后跳至首个换行符防断行），同时避免了上下文统计与消息读取双份扫盘。
    - **运行态防抖与 Hook 单源合并**：只读 SQLite `conversations/<id>.db`（`status=2` 区分 `step_type=15` 思考与 `step_type=132` 工具执行）必须加 `RUNNING_HYSTERESIS_MS = 3500` 滞回防抖防止步骤切换瞬间锁竞争导致 `running` 闪烁；`agent-mobile-bridge` 的 `PreToolUse`/`PostToolUse` 必须通过 `setAntigravityBridgeLiveHint` 合并进磁盘主快照，**严禁**再为桌面端回合发独立 `tool` 事件制造第二个竞争的 `liveAssistant` 气泡；工作区 URI `file:///d%3A/...` 必须解码还原为标准 `D:\...` 盘符路径。
-   - **模型分组与用户选型防覆盖**：`agy models` 返回的 27 个展平 `model-effort` 变体需按基础模型聚合成 11 个基础模型 + `efforts: [low, medium, high, xhigh]` 推理强度选项；切换模型时调用 `session/set_model` 并尽力同步 `session/set_config_option`（`model` + `thought_level`）；`AcpSessionCache` 必须记录 `pinnedModel` / `pinnedEffort` / `pinnedModelAt` / `appliedProcessModel`，严禁 `getMessages()` 用历史 `disk.model` 无条件覆盖用户刚选定的模型（仅在 `disk.updatedAt > pinnedModelAt + 3000` 时同步磁盘新回合模型）。
-   - **手机回合双源兜底与桌面 IDE 缓存边界**：`AntigravityBackend` 通过 `phoneTurnBuffer` 兜底刚在手机端发出的 ACP 用户/助手消息，确保退出重进手机绝不因 `transcript_full.jsonl` 刷盘延迟而丢失消息；同时需知晓桌面端已打开的 Antigravity IDE 语言服务将活跃会话缓存在内存中，不会在纯切页时热重载外部 ACP 写入的 SQLite 记录（桌面端重启或新建会话时可见）。
+   - **模型分组与用户选型防覆盖**：模型目录优先读取 `~/.dsh/antigravity-models-cache.json` 与 ACP `session/resume`（详见坑 12，不再常规触发 `agy models`），将 27 个展平 `model-effort` 变体聚合为 11 个基础模型 + `efforts: [low, medium, high, xhigh]` 推理强度选项；`AcpSessionCache` 记录 `pinnedModel` / `pinnedEffort` / `pinnedModelAt` / `appliedProcessModel` 防止历史 `disk.model` 倒灌覆盖；桌面直连模式下新建草稿会话支持自由指定模型，已有会话则沿用桌面端选定模型（因官方 `agentapi send-message` 无切模型参数）。
+   - **桌面直通双向实时同步与离线兜底**：桌面在线时，通过官方 Plugin Sidecar（`mobile-relay`）与 Hook 上报的 `ANTIGRAVITY_LS_ADDRESS`/`ANTIGRAVITY_CSRF_TOKEN`/`ANTIGRAVITY_AGENTAPI_EXE`，手机消息经 `agentapi send-message` / `ConversationService/CreateConversation` 直入桌面端 Language Server，双端实时同步且退出重进零丢失（详见坑 13）；桌面离线时自动降级 `agy acp` 并配合 `phoneTurnBuffer` 兜底。
 
 5. **任务步骤清单收尾归档与右滑清除坑**
    - 许多大模型在完成最后一个步骤直接输出总结时，会省略最后一次把 `in_progress` 改为 `done` 的工具调用；网关各引擎统一在回合无错正常结束时调用 `settleTasksOnTurnEnd(tasks, true)`（仅当存在 `in_progress` 且无 `pending`/`failed` 时自动归档为 `done`），并在下一轮真实用户提问到达时通过 `shouldResetTasksOnNewUserTurn(tasks)` 自动清空已终结的旧步骤；手机端 `ChatPage` 保留已完成的 `TaskStepsCard` 供用户查阅，并通过 `Drafts.setDismissedTaskSig` 持久化用户右滑清除的清单指纹，避免后续 SSE/轮询帧将其反复拉回。
@@ -214,6 +214,18 @@
 11. **SSE 运行态瞬时收缩保护坑**
     - **现象**：外部引擎运行期间磁盘重写或瞬时读取异常导致 `GET /messages` 返回的条数短时缩水或尾部文本变空，引发客户端闪烁。
     - **根因与解法**：`routes/backends.ts` 的 `loadBase()` 在 `driver.isRunning(rawId)` 期间禁止用条数变少或尾部非空文本变空的瞬时快照覆写已稳定的 `baseMessages`，保底消息流单调递增不倒退。
+
+12. **`agy models` 反复重建桌面端 `CLI Project` 坑**
+    - **现象**：在 Antigravity 桌面端删掉侧栏里的 `CLI Project` 后，过一段时间自动复活。
+    - **根因与解法**：每次运行 `agy models` 都会执行 CLI 启动初始化并检查 `~/.gemini/config/projects/default-cli-project.json`，发现缺失就自动重建；而 `agy acp --app-data-dir antigravity` 不会触发该行为。解法是 `AntigravityBackend.listModels()` 优先读取本地磁盘缓存 `~/.dsh/antigravity-models-cache.json`，无缓存时通过常驻/按需 `agy acp` 对已有会话调用轻量 `session/resume`（不重放历史、不改时间戳，冷启最多重试 5 次等待 OAuth 刷新）直接提取全部 27 个模型并落盘缓存；仅在零历史会话极端降级调用 `agy models` 时，记录调用前 `default-cli-project.json` 存在性并在退出后清理副产物。
+
+13. **Antigravity 桌面直通 0 轮空会话与 `SYSTEM_MESSAGE` 气泡还原坑**
+    - **现象**：① 调用 `ConversationService/CreateConversation` 不带 `prompt` 创建的 0 轮空会话无法被 `agentapi send-message` 唤醒；② `agentapi send-message` 写入 `transcript_full.jsonl` 的记录类型为 `SYSTEM_MESSAGE`（若直接忽略会导致手机重进看不到自己发的话）；③ Windows 直接调用 `agentapi.bat` 经 `cmd.exe` 会破坏多行文本/引号。
+    - **根因与解法**：
+      - 手机点击新建会话在桌面在线时先返回轻量草稿 ID（`draft-*`），首次发消息时携带用户选定的模型、工作区匹配的 `projectId`（解析 `~/.gemini/config/projects/*.json`）与首条 `prompt` 调用 `CreateConversation` 并建立 `draft <-> realCid` 内存别名映射，后续第 2+ 轮统一走 `agentapi send-message`；
+      - `bridge-bus.ts` 解析 `ANTIGRAVITY_AGENTAPI_EXE` 或 `agentapi.bat` 内的真实 `language_server.exe` 通过 `execFile(..., ['agentapi', ...args])` 无壳直调，零转义损坏；
+      - 投递正文以 `[Agent Mobile 手机消息]` 前缀标记（图片先落盘 `~/.dsh/mobile-uploads/` 并附 `[Agent Mobile 附件]` 指示 `read_file` 查看），`antigravity-transcript.ts` 仅对带该标记的 `SYSTEM_MESSAGE` 剥离封装并还原为原生 `role: 'user'` 气泡，普通系统通知仍保持隐藏；
+      - 手机点击停止时通过 `BridgeBus.requestAbort` 配合 `PreInvocation`/`PostInvocation` 返回 `terminationBehavior: 'terminate'` 与 `PreToolUse` 返回 `decision: 'deny'` 优雅叫停桌面回合。
 
 ---
 

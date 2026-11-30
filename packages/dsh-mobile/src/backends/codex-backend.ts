@@ -889,7 +889,7 @@ export class CodexBackend implements AgentBackend {
     if (this.initPromise) return this.initPromise
     this.initPromise = this.rawRequest(
       'initialize',
-      { clientInfo: { name: 'dsh-mobile', version: '3.2.4' } },
+      { clientInfo: { name: 'dsh-mobile', version: '3.2.5' } },
       15_000,
     )
       .then(() => {

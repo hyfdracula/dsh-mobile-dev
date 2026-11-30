@@ -13,6 +13,8 @@ import type { BackendId, CompanionPluginInfo } from '../backends/types.ts'
 import { atomicWriteSync, dshHome } from '../state.ts'
 
 export const ANTIGRAVITY_PLUGIN_DIR_NAME = 'agent-mobile-bridge'
+export const ANTIGRAVITY_SIDECAR_NAME = 'mobile-relay'
+export const ANTIGRAVITY_SIDECAR_ID = `${ANTIGRAVITY_PLUGIN_DIR_NAME}/${ANTIGRAVITY_SIDECAR_NAME}`
 const OPENCODE_PLUGIN_FILE = 'agent-mobile-bridge.js'
 const OPENCODE_CONFIG_FILE = 'agent-mobile-bridge-config.json'
 const CLAUDE_HOOK_MARKER = 'claude-bridge-hook.mjs'
@@ -149,11 +151,13 @@ async function main() {
 
   const lsAddress = (process.env.ANTIGRAVITY_LS_ADDRESS || '').trim()
   const csrfToken = (process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim()
+  const agentApiExe = (process.env.ANTIGRAVITY_AGENTAPI_EXE || '').trim()
   const payload = {
     ...input,
     backend: 'antigravity',
     lsAddress: /^(127\\.0\\.0\\.1|localhost):\\d+$/.test(lsAddress) ? lsAddress : undefined,
     csrfToken: csrfToken || undefined,
+    agentApiExe: agentApiExe || undefined,
   }
 
   if (currentEvent === 'PreToolUse') {
@@ -161,7 +165,7 @@ async function main() {
     const needApprove = cfg.remoteApproval === true && toolName !== '' && !READ_ONLY_TOOLS.has(toolName)
     if (needApprove) {
       const reply = await postBridge(gatewayUrl + '/api/bridge/approve', secret, payload, 25500).catch(() => null)
-      if (reply && reply.decision === 'deny') {
+      if (reply && (reply.decision === 'deny' || reply.abort === true)) {
         emitAndExit({
           decision: 'deny',
           reason: typeof reply.reason === 'string' && reply.reason ? reply.reason : 'Blocked by Agent Mobile remote approval.',
@@ -171,12 +175,27 @@ async function main() {
       emitAndExit({ decision: 'allow' })
       return
     }
-    await postBridge(gatewayUrl + '/api/bridge/event', secret, payload, 280).catch(() => null)
+    const reply = await postBridge(gatewayUrl + '/api/bridge/event', secret, payload, 280).catch(() => null)
+    if (reply && reply.abort === true) {
+      emitAndExit({
+        decision: 'deny',
+        reason: typeof reply.reason === 'string' && reply.reason ? reply.reason : '已在手机端中止本次执行',
+      })
+      return
+    }
     emitAndExit({ decision: 'allow' })
     return
   }
 
-  await postBridge(gatewayUrl + '/api/bridge/event', secret, payload, 280).catch(() => null)
+  const reply = await postBridge(gatewayUrl + '/api/bridge/event', secret, payload, 280).catch(() => null)
+  if ((currentEvent === 'PreInvocation' || currentEvent === 'PostInvocation') && reply && reply.abort === true) {
+    const reason = typeof reply.reason === 'string' && reply.reason ? reply.reason : '已在手机端中止本次执行'
+    emitAndExit({
+      terminationBehavior: 'terminate',
+      injectSteps: [{ errorMessage: { userMessage: reason } }],
+    })
+    return
+  }
   emitAndExit(defaultOutput(currentEvent))
 }
 
@@ -192,6 +211,9 @@ function buildAntigravityHooksJson(): Record<string, unknown> {
         { type: 'command', command: 'node ./bridge-hook.mjs', timeout: 3 },
       ],
       PreInvocation: [
+        { type: 'command', command: 'node ./bridge-hook.mjs', timeout: 3 },
+      ],
+      PostInvocation: [
         { type: 'command', command: 'node ./bridge-hook.mjs', timeout: 3 },
       ],
       PreToolUse: [
@@ -215,6 +237,94 @@ function buildAntigravityHooksJson(): Record<string, unknown> {
       ],
     },
   }
+}
+
+function buildAntigravitySidecarJson(): Record<string, unknown> {
+  return {
+    command: 'node',
+    args: ['main.mjs'],
+    restart_policy: 'always',
+    display_name: 'Agent Mobile 双向同步桥接',
+    description: '保持 Antigravity 桌面端与 Agent Mobile 手机端实时双向同步（纯本机回环心跳，网关离线时静默待机）。',
+  }
+}
+
+function buildAntigravitySidecarScript(version: string): string {
+  return `#!/usr/bin/env node
+/**
+ * Agent Mobile Bidirectional Sync Sidecar for Google Antigravity (v${version})
+ * Managed by Antigravity Desktop App; pushes live loopback Language Server handle to local gateway.
+ * Strictly loopback-only and fail-open: never interferes with desktop IDE if gateway is offline.
+ */
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const sidecarDir = dirname(fileURLToPath(import.meta.url))
+const cfgPath = join(sidecarDir, '..', '..', 'bridge-config.json')
+const HEARTBEAT_MS = 15_000
+
+let stopped = false
+
+function loadConfig() {
+  try {
+    if (!existsSync(cfgPath)) return null
+    const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'))
+    if (cfg.enabled === false) return null
+    const secretFile = typeof cfg.secretFile === 'string' ? cfg.secretFile : ''
+    const gatewayUrl = typeof cfg.gatewayUrl === 'string' ? cfg.gatewayUrl.replace(/\\/+$/, '') : ''
+    if (!secretFile || !gatewayUrl || !existsSync(secretFile)) return null
+    const secret = readFileSync(secretFile, 'utf8').trim()
+    if (!secret) return null
+    return { gatewayUrl, secret }
+  } catch {
+    return null
+  }
+}
+
+async function sendHeartbeat() {
+  if (stopped) return
+  const rt = loadConfig()
+  if (!rt) return
+  const lsAddress = (process.env.ANTIGRAVITY_LS_ADDRESS || '').trim()
+  const csrfToken = (process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim()
+  const agentApiExe = (process.env.ANTIGRAVITY_AGENTAPI_EXE || '').trim()
+  if (!/^(127\\.0\\.0\\.1|localhost):\\d+$/.test(lsAddress) || !csrfToken) return
+  try {
+    await fetch(rt.gatewayUrl + '/api/bridge/heartbeat', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-agent-mobile-bridge-secret': rt.secret,
+      },
+      body: JSON.stringify({
+        backend: 'antigravity',
+        sidecar: true,
+        lsAddress,
+        csrfToken,
+        agentApiExe: agentApiExe || undefined,
+      }),
+      signal: AbortSignal.timeout(2500),
+    })
+  } catch {
+    // gateway offline or restarting: fail-open silently and retry on next tick
+  }
+}
+
+void sendHeartbeat()
+const timer = setInterval(() => {
+  void sendHeartbeat()
+}, HEARTBEAT_MS)
+
+function shutdown() {
+  stopped = true
+  clearInterval(timer)
+  process.exit(0)
+}
+
+process.on('SIGINT', shutdown)
+process.on('SIGTERM', shutdown)
+`
 }
 
 function buildOpenCodePluginScript(version: string): string {
@@ -608,6 +718,53 @@ export class CompanionPluginManager {
     atomicWriteSync(cfgFile, `${JSON.stringify(root, null, 2)}\n`)
   }
 
+  private writeGlobalSidecarEnabled(sidecarId: string, enabled: boolean | null): void {
+    const cfgFile = geminiGlobalConfigPath()
+    let root: Record<string, unknown> = {}
+    try {
+      if (existsSync(cfgFile)) {
+        const parsed = JSON.parse(readFileSync(cfgFile, 'utf8')) as unknown
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          root = { ...(parsed as Record<string, unknown>) }
+        }
+      }
+    } catch {
+      if (existsSync(cfgFile)) return
+    }
+    const prevSidecars = root.sidecars && typeof root.sidecars === 'object' && !Array.isArray(root.sidecars)
+      ? { ...(root.sidecars as Record<string, unknown>) }
+      : {}
+    if (enabled === null) {
+      delete prevSidecars[sidecarId]
+    } else {
+      const existing = prevSidecars[sidecarId]
+      const prevEntry = existing && typeof existing === 'object' && !Array.isArray(existing)
+        ? { ...(existing as Record<string, unknown>) }
+        : {}
+      prevSidecars[sidecarId] = { ...prevEntry, enabled }
+    }
+    root.sidecars = prevSidecars
+    atomicWriteSync(cfgFile, `${JSON.stringify(root, null, 2)}\n`)
+  }
+
+  private writeAntigravityPluginFiles(gwVer: string, enabled: boolean): void {
+    const dir = antigravityPluginDir()
+    const sidecarDir = join(dir, 'sidecars', ANTIGRAVITY_SIDECAR_NAME)
+    mkdirSync(sidecarDir, { recursive: true })
+    const manifest = {
+      name: ANTIGRAVITY_PLUGIN_DIR_NAME,
+      version: gwVer,
+      author: 'Agent Mobile',
+      homepage: 'https://github.com/hyfdracula/dsh-mobile-connect',
+    }
+    atomicWriteSync(join(dir, 'plugin.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+    atomicWriteSync(join(dir, 'hooks.json'), `${JSON.stringify(buildAntigravityHooksJson(), null, 2)}\n`)
+    atomicWriteSync(join(dir, 'bridge-hook.mjs'), buildAntigravityHookScript())
+    atomicWriteSync(join(sidecarDir, 'sidecar.json'), `${JSON.stringify(buildAntigravitySidecarJson(), null, 2)}\n`)
+    atomicWriteSync(join(sidecarDir, 'main.mjs'), buildAntigravitySidecarScript(gwVer))
+    this.writeBridgeConfigFile(join(dir, 'bridge-config.json'), 'antigravity', enabled)
+  }
+
   private writeBridgeConfigFile(filePath: string, backend: BackendId, enabled = true): void {
     this.deps.ensureBridgeSecret()
     const cfg = {
@@ -634,12 +791,29 @@ export class CompanionPluginManager {
     }
   }
 
-  /** 网关启动时静默对齐所有已安装配套桥接插件的最新端口、版本号与密钥路径。 */
+  /** 网关启动时静默对齐所有已安装配套桥接插件的最新端口、版本号、Sidecar 与密钥路径。 */
   syncInstalledConfigs(): void {
     try {
       const agDir = antigravityPluginDir()
       if (existsSync(join(agDir, 'plugin.json'))) {
-        this.writeBridgeConfigFile(join(agDir, 'bridge-config.json'), 'antigravity', true)
+        const enabled = this.readGlobalPluginEnabled(ANTIGRAVITY_PLUGIN_DIR_NAME)
+        const sidecarReady = existsSync(join(agDir, 'sidecars', ANTIGRAVITY_SIDECAR_NAME, 'sidecar.json'))
+        const gwVer = this.deps.getGatewayVersion()
+        let curVer = ''
+        try {
+          const m = JSON.parse(readFileSync(join(agDir, 'plugin.json'), 'utf8')) as Record<string, unknown>
+          curVer = typeof m.version === 'string' ? m.version : ''
+        } catch {
+          curVer = ''
+        }
+        if (!sidecarReady || curVer !== gwVer) {
+          this.writeAntigravityPluginFiles(gwVer, enabled)
+          if (enabled) {
+            this.writeGlobalSidecarEnabled(ANTIGRAVITY_SIDECAR_ID, true)
+          }
+        } else {
+          this.writeBridgeConfigFile(join(agDir, 'bridge-config.json'), 'antigravity', enabled)
+        }
       }
     } catch {
       // best effort
@@ -687,7 +861,9 @@ export class CompanionPluginManager {
       const manifestPath = join(dir, 'plugin.json')
       const hookPath = join(dir, 'hooks.json')
       const scriptPath = join(dir, 'bridge-hook.mjs')
+      const sidecarManifest = join(dir, 'sidecars', ANTIGRAVITY_SIDECAR_NAME, 'sidecar.json')
       const installed = existsSync(manifestPath) && existsSync(hookPath) && existsSync(scriptPath)
+      const sidecarInstalled = existsSync(sidecarManifest)
       let version = ''
       if (installed) {
         try {
@@ -706,14 +882,14 @@ export class CompanionPluginManager {
         installed,
         enabled,
         version,
-        upToDate: installed && version === gwVer,
+        upToDate: installed && sidecarInstalled && version === gwVer,
         remoteApproval: this.deps.isRemoteApprovalEnabled('antigravity'),
         liveConnected: this.deps.isLiveConnected('antigravity'),
         installDir: `~/.gemini/config/plugins/${ANTIGRAVITY_PLUGIN_DIR_NAME}`,
         features: [
-          '毫秒级生命周期与工具轨迹同步',
-          '会话重命名、置顶、归档与删除',
-          '可选手机远程拦截审批非只读工具',
+          '常驻 Sidecar + agentapi 桌面/手机双向实时聊天同步',
+          '毫秒级生命周期、工具轨迹同步与手机远程中止',
+          '会话重命名、置顶、归档、删除与可选远程工具审批',
         ],
       }
     }
@@ -803,19 +979,9 @@ export class CompanionPluginManager {
     const gwVer = this.deps.getGatewayVersion()
 
     if (backendId === 'antigravity') {
-      const dir = antigravityPluginDir()
-      mkdirSync(dir, { recursive: true })
-      const manifest = {
-        name: ANTIGRAVITY_PLUGIN_DIR_NAME,
-        version: gwVer,
-        author: 'Agent Mobile',
-        homepage: 'https://github.com/hyfdracula/dsh-mobile-connect',
-      }
-      atomicWriteSync(join(dir, 'plugin.json'), `${JSON.stringify(manifest, null, 2)}\n`)
-      atomicWriteSync(join(dir, 'hooks.json'), `${JSON.stringify(buildAntigravityHooksJson(), null, 2)}\n`)
-      atomicWriteSync(join(dir, 'bridge-hook.mjs'), buildAntigravityHookScript())
-      this.writeBridgeConfigFile(join(dir, 'bridge-config.json'), 'antigravity', true)
+      this.writeAntigravityPluginFiles(gwVer, true)
       this.writeGlobalPluginEnabled(ANTIGRAVITY_PLUGIN_DIR_NAME, true)
+      this.writeGlobalSidecarEnabled(ANTIGRAVITY_SIDECAR_ID, true)
       return this.getPluginInfo('antigravity')!
     }
 
@@ -877,6 +1043,7 @@ export class CompanionPluginManager {
         rmSync(dir, { recursive: true, force: true })
       }
       this.writeGlobalPluginEnabled(ANTIGRAVITY_PLUGIN_DIR_NAME, null)
+      this.writeGlobalSidecarEnabled(ANTIGRAVITY_SIDECAR_ID, null)
       return this.getPluginInfo('antigravity')!
     }
 
@@ -946,6 +1113,7 @@ export class CompanionPluginManager {
       const dir = antigravityPluginDir()
       if (typeof opts.enabled === 'boolean' && existsSync(join(dir, 'plugin.json'))) {
         this.writeGlobalPluginEnabled(ANTIGRAVITY_PLUGIN_DIR_NAME, opts.enabled)
+        this.writeGlobalSidecarEnabled(ANTIGRAVITY_SIDECAR_ID, opts.enabled)
       }
       if (existsSync(join(dir, 'plugin.json'))) {
         this.writeBridgeConfigFile(join(dir, 'bridge-config.json'), 'antigravity', nextEnabled)
