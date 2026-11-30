@@ -103,7 +103,7 @@ export struct PageHeader {
   onRight2: () => void = () => {};
 
   aboutToAppear(): void {
-    if (this.popIn && Motion.isFlagship(this.motionMode)) {
+    if (this.popIn && Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
       this.hdrEntered = false;
       this.hdrTimer = setTimeout(() => {
         this.hdrTimer = -1;

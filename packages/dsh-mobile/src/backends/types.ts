@@ -247,6 +247,7 @@ export interface AgentBackend {
   forkSession?(rawId: string, opts?: { atSeq?: number }): Promise<string>
   compactSession?(rawId: string): Promise<boolean>
   setNotifyHook?(fn: ((ev: BackendNotifyEvent) => void) | null): void
+  getLastTurnStatus?(rawId: string): string | null
   isRunning(rawId: string): boolean
   dispose(): void
 }

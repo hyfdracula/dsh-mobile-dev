@@ -1222,12 +1222,13 @@ export function probeAntigravityDiskActivity(rawId: string): {
     trExists = false
   }
   const updatedAt = Math.max(trMtime, live.walMtimeMs, cached?.lastEventTime ?? 0)
+  const cacheFresh = Boolean(cached && (!trExists || trMtime <= cached.fileMtimeMs))
   return {
     exists: trExists || live.walMtimeMs > 0,
     running: live.running,
     updatedAt,
     model: cached?.model ?? '',
-    preview: cached ? lastPreviewText(cached.messages) : '',
+    preview: cacheFresh && cached ? lastPreviewText(cached.messages) : '',
   }
 }
 

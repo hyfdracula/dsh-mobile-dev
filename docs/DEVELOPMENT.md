@@ -173,7 +173,22 @@
     - **现象**：聊天输入框导入图片后退出对话再重进，待发图片全部消失；部分回复中出现裸露的 `<https://...>`、`<br>`、`&lt;` 或 `<truncated N bytes>`。
     - **根因与解法**：`ChatPage` 的 `pendImgs` / `pendFiles` 必须接入 `Drafts.ets`（内存即时缓存 + `filesDir/draft_att/` 按会话 JSON 落盘，LRU 上限 12 会话），跨全部引擎退出重进自动恢复、发送成功后清空；`Md.ets` 必须补齐 GFM 自动链接（`<https://...>` / `<mailto:...>`）、`<br>`/`<br/>` 换行、行内代码外 HTML 实体解码及 `<truncated N bytes>` 兜底清理。
 
-### 5.2 Windows 电脑端网关与多引擎十三大深坑
+13. **系统深浅色切换反色错位（黑底白玻璃 / 白底黑玻璃）与硬跳闪烁坑**
+    - **现象**：跟随系统切换深浅模式时，页面背景与卡片仍停留在旧主题，而底部 `HdsTabs` 悬浮岛与顶栏 `ImmersiveMaterial` 胶囊已切为新主题（出现黑底白玻璃或白底黑玻璃）；切换主题时硬重建外壳会把用户从「设置 -> 外观与交互」踢回根目录、重播卡片绽放动画，且首页搜索圆钮因 `.geometryTransition` 与 `.translate` 挂在同一节点导致离屏切 Tab 卡位叠压。
+    - **根因与解法**：
+      - HarmonyOS Stage Model 回调 `EntryAbility.onConfigurationUpdate(newConfig)` 时，`this.context.config.colorMode` 尚未同步刷新仍保留旧值；`Theme.applyTheme` 若无条件读取 `ctx.config.colorMode` 会把新鲜的 `newConfig` 覆写回旧值并触发幂等早退，导致 JS 调色板卡死而原生 `Ace UpdateConfiguration`（滞后约 46ms）已切色；解法是引入 `trustSystemDark` 与 `colorModeChanged` 保护，严禁在 `onConfigurationUpdate` 或刚调 `setColorMode` 后用旧 `ctx.config.colorMode` 覆写，并在 `Index.onPageShow()` 兜底校准；
+      - `Index.ets` 实现 `performThemeSwitch` GPU 帧快照平滑溶解：前台换肤前先通过 `getComponentSnapshot().getSync('app_theme_root')` 抓取旧帧铺满顶层，下发 `setColorMode` 并等待原生 Ace 落定（约 60ms）后再经 `bumpThemeRevNow()` 重建外壳与导航栈，随后 `260ms` `EaseInOut` 柔和淡出旧帧；同步通过 `Motion.isEnterSuppressed()` 抑制全部页面/顶栏重播入场动画，通过 `HdsTabs({ controller, index: this.idx })` 与 `SettingsPage` `settingsSubStack` 无损保留用户当前停留的子页；
+      - `SessionHeaderBar.ets` 搜索圆钮将横扫 `.translate`/`.opacity` 与内层 `.geometryTransition` 拆分到父子节点，根除切 Tab 后搜索圆钮卡在左上角叠压工作区胶囊的问题。
+
+14. **聊天页展开/收起任务步骤卡或排队抽屉引发上方消息跳变坑**
+    - **现象**：展开/收起 `TaskStepsCard`（尤其收起时）与 `PendingBoard`（展开与收起双向）会导致上方聊天气泡瞬间跳变。
+    - **根因与解法**：若 `ChatPage.listBottomSpacerHeight()` 绑定动态测量的 `bottomStackH`，抽屉收起时 `List` 底部占位瞬间缩小会触发 ArkUI 强制无动画截断 `scrollOffset` 跳变；且 `PendingBoard.onHeight` 内的 `scrollEdge(Edge.Bottom)` 会进一步引发硬跳。解法是将 `listBottomSpacerHeight()` 与 `computeTargetBubbleLift()` 改为按折叠静息态确定性计算的 `restingDockHeight()`，彻底移除抽屉尺寸变化驱动的 `scrollEdge` / `scrollTo`；抽屉仅作为悬浮液态玻璃层在对话上方平滑展开/收起，实现 0px 上方气泡跳变。
+
+15. **`LazyForEach` 置顶/归档硬跳坑（必须用增量差异而非 `onDataReloaded`）**
+    - **现象**：会话列表点击「置顶 / 取消置顶」时卡片瞬间硬跳到顶部或下方，无过渡动画。
+    - **根因与解法**：`SessionDataSource.replaceAll` 直接调用 `onDataReloaded()` 会令 `LazyForEach` 放弃逐项动画；新增 `SessionDataSource.replaceWithDiff(next)` 精确派发 `onDataDelete` 与 `onDataAdd`，在 `SessionList.applyListMutationAnimated` 中先为目标卡片绑定 `.geometryTransition('pin_fly_' + id, { follow: true })`，再于下一帧在 `animateTo(Motion.baseElastic())` 内执行增量差异更新，实现卡片弹性飞升与邻卡顺滑让位。
+
+### 5.2 Windows 电脑端网关与多引擎十四大深坑
 
 1. **Windows CLI 子进程派生与进程树清理坑**
    - Windows 下 npm 全局命令多为 `.cmd` / `.ps1` 批处理包装，直接 `child_process.spawn('claude', ...)` 会报 `ENOENT` 或 `EINVAL`；所有外部 CLI 必须经 `gateway/src/backends/process-util.ts` 的 `resolveCliCommand` 解析真实入口并经 `spawnCli` 启动，中断或超时回收必须调用 `killProcessTree`（`taskkill /T /F`）清理整棵子进程树。
@@ -227,6 +242,12 @@
       - 投递正文以 `[Agent Mobile 手机消息]` 前缀标记（图片先落盘 `~/.dsh/mobile-uploads/` 并附 `[Agent Mobile 附件]` 指示 `read_file` 查看），`antigravity-transcript.ts` 仅对带该标记的 `SYSTEM_MESSAGE` 剥离封装并还原为原生 `role: 'user'` 气泡，普通系统通知仍保持隐藏；
       - 手机点击停止时通过 `BridgeBus.requestAbort` 配合 `PreInvocation`/`PostInvocation` 返回 `terminationBehavior: 'terminate'` 与 `PreToolUse` 返回 `decision: 'deny'` 优雅叫停桌面回合；
       - **Sidecar 必设 `has_web_ui: true` 坑**：Antigravity 桌面端会将未声明 `"has_web_ui": true` 的常驻 Sidecar 归类为“正在运行的后台任务/自动化”，导致侧栏一直显示 `1 task running`；`mobile-relay/sidecar.json` 必须声明 `"has_web_ui": true` 与 `ui_config`（`SIDECAR_UI_ENTRYPOINT_AUX_PANE`）并在 `main.mjs` 中接入官方 `sidecar_sdk` 的 `SidecarApp`，才能归入标准 UI 插件而非运行中任务。
+
+14. **外部引擎回合正常结束误标「已中断」与会话卡片最近消息陈旧坑**
+    - **现象**：① Antigravity 或其他外部引擎正常完成回复后，手机端会话卡片偶发显示「已中断」而非「已完成」；② 会话列表卡片底部的最近消息摘要长期停留在几小时前的旧消息，与点进去后的真实最新回复不一致。
+    - **根因与解法**：
+      - 此前 `routes/backends.ts` 的 `/messages` 与 SSE 载荷固定返回 `lastTurn: null`，且客户端 `ShellPage.markOutcome` 仅判断 `r.lastTurn === undefined` 而未兜底 `null`，导致 `null !== 'completed'` 被直接落入 `Marks.set(id, 'interrupted')`。现由 `AgentBackend.getLastTurnStatus?(rawId)` 与 `AntigravityBackend` 精确返回 `completed` / `interrupted`（仅显式 `abort()`）/ `error`，且客户端 `ShellPage.ets` 严格兜底 `null` / `undefined` / 空串；
+      - 此前 `probeAntigravityDiskActivity` 返回内存旧 `cached.preview` 时未校验 `trMtime <= cached.mtimeMs`，且 `listSessions` 命中 `disk.preview` 后直接 `continue` 跳过了增量 `readAntigravityTranscript`，同时 `/api/sessions/previews` 跳过外部会话、客户端 `SessionList.ets` 又用 `!this.previewTextMap.has(r.id)` 禁止覆写已有缓存；现已四处同步根治：按 `mtimeMs` 判新鲜、所有置顶与前 12 条活跃会话走增量转录刷新、`/api/sessions/previews` 支持 `antigravity:*` 增量摘要，客户端收到更新的 `r.preview` 实时覆写并落盘。
 
 ---
 

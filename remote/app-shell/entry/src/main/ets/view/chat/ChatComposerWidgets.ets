@@ -511,33 +511,43 @@ export struct ComposerSendCluster {
       })
 
       if (this.running && this.hasContent) {
-        Text('排队')
-          .fontSize(Tokens.fsFoot)
-          .fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF')
-          .padding({ left: 13, right: 13, top: 7, bottom: 7 })
-          .backgroundColor(Tokens.accent)
-          .borderRadius(Tokens.rPill)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-          .margin({ left: 6 })
-          .onClick(() => {
-            Haptics.confirm();
-            this.onSendQueue();
-          })
-        Text('插队')
-          .fontSize(Tokens.fsFoot)
-          .fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF')
-          .padding({ left: 13, right: 13, top: 7, bottom: 7 })
-          .backgroundColor(Tokens.err)
-          .borderRadius(Tokens.rPill)
-          .shadow({ radius: 12, color: '#4DD4380D', offsetY: 2 })
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-          .margin({ left: 6 })
-          .onClick(() => {
-            Haptics.confirm();
-            this.onSendSteer();
-          })
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.text_and_clock'))
+            .fontSize(18)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(['#FFFFFF'])
+        }
+        .width(38)
+        .height(38)
+        .backgroundColor(Tokens.accent)
+        .borderRadius(Tokens.rPill)
+        .shadow({ radius: 12, color: Tokens.accentGlow, offsetY: 2 })
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+        .accessibilityText('排队发送')
+        .margin({ left: 6 })
+        .onClick(() => {
+          Haptics.confirm();
+          this.onSendQueue();
+        })
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.text_and_arrow_up'))
+            .fontSize(18)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(['#FFFFFF'])
+        }
+        .width(38)
+        .height(38)
+        .backgroundColor(Tokens.err)
+        .borderRadius(Tokens.rPill)
+        .shadow({ radius: 12, color: '#4DD4380D', offsetY: 2 })
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+        .accessibilityText('插队立即发送')
+        .margin({ left: 6 })
+        .onClick(() => {
+          Haptics.confirm();
+          this.onSendSteer();
+        })
       } else if (Motion.isVivid(this.motionMode)) {
         // 灵动档合并发送/停止为同一胶囊按钮，通过 ReplaceSymbolEffect 实现原生图标形变
         Stack({ alignContent: Alignment.Center }) {

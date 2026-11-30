@@ -105,6 +105,11 @@ export struct SessionList {
   @State @Watch('syncSheet') private headerSheetOn: boolean = false;
 
   @State private listEntered: boolean = true;
+  /** 置顶/取消置顶一镜到底飞升动画中的目标会话 ID，以及列表项平滑变更开关 */
+  @State private pinAnimId: string = '';
+  @State private listDiffAnim: boolean = false;
+  private pinAnimTimer: number = -1;
+  private pinStartTimer: number = -1;
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private scroller: Scroller = new Scroller();
   private loadStart: number = 0;
@@ -130,7 +135,7 @@ export struct SessionList {
     const memBackends: BackendInfo[] = Api.cachedBackends();
     this.backends = memBackends.length > 0 ? memBackends : readCachedBackends([]);
 
-    const isColdFirstMount: boolean = !SessionList.coldMountDone;
+    const isColdFirstMount: boolean = !SessionList.coldMountDone || Motion.isEnterSuppressed();
     SessionList.coldMountDone = true;
 
     const age: number = Date.now() - this.api.cachedSessionsUpdatedAt();
@@ -205,6 +210,14 @@ export struct SessionList {
     if (this.rowsFlushTimer !== -1) {
       clearTimeout(this.rowsFlushTimer);
       this.rowsFlushTimer = -1;
+    }
+    if (this.pinAnimTimer !== -1) {
+      clearTimeout(this.pinAnimTimer);
+      this.pinAnimTimer = -1;
+    }
+    if (this.pinStartTimer !== -1) {
+      clearTimeout(this.pinStartTimer);
+      this.pinStartTimer = -1;
     }
     AppStorage.setOrCreate('sheetOpen', false);
   }
@@ -446,7 +459,7 @@ export struct SessionList {
     }, remain + 28);
   }
 
-  private applyFetchedRows(fetched: SessionRow[]): void {
+  private applyFetchedRows(fetched: SessionRow[], animatedDiff: boolean = false): void {
     const sig: string = sigOfSessionRows(fetched) + '|arch=' + (this.archivedView ? '1' : '0');
     this.allRows = fetched;
     if (!this.archivedView && fetched.length > 0) {
@@ -464,8 +477,10 @@ export struct SessionList {
     this.wsOpts = wsRes.opts;
     this.wsFilterLabel = wsRes.filterLabel;
     this.applyListState(false);
-    this.rebuildModels();
-    void this.loadPreviews();
+    this.rebuildModels(animatedDiff);
+    if (!animatedDiff) {
+      void this.loadPreviews();
+    }
   }
 
   private async pollRows(): Promise<void> {
@@ -630,12 +645,20 @@ export struct SessionList {
     return defaultBackendCapabilities(bid);
   }
 
-  private rebuildModels(): void {
+  private rebuildModels(animatedDiff: boolean = false): void {
+    let previewUpdated: boolean = false;
     for (let i = 0; i < this.rows.length; i++) {
       const r: SessionRow = this.rows[i];
-      if (r.preview !== undefined && r.preview !== '' && !this.previewTextMap.has(r.id)) {
-        this.previewTextMap.set(r.id, plainPreview(r.preview));
+      if (r.preview !== undefined && r.preview !== '') {
+        const clean: string = plainPreview(r.preview);
+        if (clean !== '' && this.previewTextMap.get(r.id) !== clean) {
+          this.previewTextMap.set(r.id, clean);
+          previewUpdated = true;
+        }
       }
+    }
+    if (previewUpdated) {
+      writeCachedPreviews(this.previewTextMap, this.previewCountMap, this.orderedActiveIds(this.allRows, 80));
     }
     const filtered: SessionRow[] = this.backendFilter === 'all'
       ? this.rows
@@ -649,7 +672,11 @@ export struct SessionList {
       this.previewTextMap, this.previewCountMap
     );
     this.rowCount = out.length;
-    this.dataSource.replaceAll(out);
+    if (animatedDiff) {
+      this.dataSource.replaceWithDiff(out);
+    } else {
+      this.dataSource.replaceAll(out);
+    }
   }
 
   private applyListState(rebuild: boolean = true): void {
@@ -721,6 +748,70 @@ export struct SessionList {
     }
   }
 
+  /**
+   * 统一执行置顶 / 取消置顶 / 归档 / 删除后的平滑弹簧重排：
+   * 先在首帧给目标卡片挂上 geometryTransition 锚点，再于下一帧在 unifiedElastic 弹簧动画内派发
+   * LazyForEach 增量增删，实现卡片顺滑飞升置顶与邻卡弹性让位。
+   */
+  private applyListMutationAnimated(nextAll: SessionRow[], flySessionId: string, scrollTopAfter: boolean): void {
+    if (this.pinStartTimer !== -1) {
+      clearTimeout(this.pinStartTimer);
+      this.pinStartTimer = -1;
+    }
+    if (this.pinAnimTimer !== -1) {
+      clearTimeout(this.pinAnimTimer);
+      this.pinAnimTimer = -1;
+    }
+    this.pinAnimId = flySessionId;
+    this.listDiffAnim = true;
+    const commit = (): void => {
+      try {
+        this.getUIContext().animateTo(
+          flySessionId !== '' ? Motion.baseElastic() : Motion.flagshipSpring(),
+          () => {
+            this.api.cacheSessions(nextAll);
+            this.rowSig = '';
+            this.applyFetchedRows(nextAll, true);
+          }
+        );
+      } catch (_e) {
+        this.rowSig = '';
+        this.applyFetchedRows(nextAll);
+      }
+      if (scrollTopAfter) {
+        try {
+          const curY: number = this.scroller.currentOffset()?.yOffset ?? 0;
+          if (curY > 72) {
+            this.scroller.scrollTo({
+              xOffset: 0,
+              yOffset: 0,
+              animation: {
+                duration: 420,
+                curve: Motion.unifiedElasticScroll,
+                canOverScroll: false
+              }
+            });
+          }
+        } catch (_e) {
+        }
+      }
+      this.pinAnimTimer = setTimeout(() => {
+        this.pinAnimTimer = -1;
+        this.pinAnimId = '';
+        this.listDiffAnim = false;
+      }, 560);
+    };
+    if (flySessionId !== '') {
+      // 预留 16ms 让当前位置的卡片先完成 geometryTransition ID 绑定，再同步迁移到置顶/原位实现一镜到底飞升
+      this.pinStartTimer = setTimeout(() => {
+        this.pinStartTimer = -1;
+        commit();
+      }, 16);
+    } else {
+      commit();
+    }
+  }
+
   private async doPin(r: SessionRow): Promise<void> {
     const want: boolean = r.pinned !== true;
     Haptics.soft();
@@ -737,8 +828,7 @@ export struct SessionList {
           plan: x.plan, backend: x.backend, preview: x.preview
         };
       });
-      this.rowSig = '';
-      this.applyFetchedRows(nextAll);
+      this.applyListMutationAnimated(nextAll, r.id, want);
       Toast.ok(want ? '已置顶' : '已取消置顶');
     } catch (e) {
       Toast.err((want ? '置顶失败：' : '取消失败：') + (e as Error).message);
@@ -765,9 +855,7 @@ export struct SessionList {
           plan: x.plan, backend: x.backend, preview: x.preview
         };
       });
-      this.api.cacheSessions(nextAll);
-      this.rowSig = '';
-      this.applyFetchedRows(nextAll);
+      this.applyListMutationAnimated(nextAll, '', false);
       Toast.ok((restore ? '已恢复「' : '已归档「') + (r.title === '' ? '(untitled)' : r.title) + '」');
     } catch (e) {
       Toast.err((restore ? '恢复失败：' : '归档失败：') + (e as Error).message);
@@ -815,9 +903,7 @@ export struct SessionList {
       }
       Unread.markRead(r.id);
       const nextAll: SessionRow[] = this.allRows.filter((x: SessionRow): boolean => x.id !== r.id);
-      this.api.cacheSessions(nextAll);
-      this.rowSig = '';
-      this.applyFetchedRows(nextAll);
+      this.applyListMutationAnimated(nextAll, '', false);
       Toast.ok('已删除「' + (r.title === '' ? '(untitled)' : r.title) + '」');
     } catch (e) {
       Toast.err('删除失败：' + (e as Error).message);
@@ -1138,64 +1224,6 @@ export struct SessionList {
                 }
               }
 
-              // 未读新回复定位与闭环清理胶囊横条（F12）
-              if (this.unreadCount > 0 && !this.selectOn && this.unreadVer >= 0) {
-                ListItem() {
-                  Row({ space: 8 }) {
-                    Row()
-                      .width(8)
-                      .height(8)
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.accent)
-                    Row() {
-                      Text(String(this.unreadCount))
-                        .fontSize(Tokens.fsFoot)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.fg)
-                        .contentTransition(Motion.numTransition(this.motionMode))
-                      Text(' 条新回复未读')
-                        .fontSize(Tokens.fsFoot)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.fg)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    }
-                    .layoutWeight(1)
-                    .alignItems(VerticalAlign.Center)
-                    Text('定位查看')
-                      .fontSize(Tokens.fsCaption)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.accentInk)
-                      .backgroundColor(Tokens.accent)
-                      .borderRadius(Tokens.rPill)
-                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                      .onClick(() => {
-                        this.openFirstUnread();
-                      })
-                    Text('全部已读')
-                      .fontSize(Tokens.fsCaption)
-                      .fontColor(Tokens.dim)
-                      .backgroundColor(Mat.subCardBg(this.hdsOn))
-                      .border(Mat.subCardBorder(this.hdsOn))
-                      .borderRadius(Tokens.rPill)
-                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                      .onClick(() => {
-                        this.clearAllUnread();
-                      })
-                  }
-                  .width('100%')
-                  .padding({ left: 14, right: 10, top: 9, bottom: 9 })
-                  .backgroundColor(Mat.cardBg(this.hdsOn))
-                  .borderRadius(Tokens.rPill)
-                  .border({ width: 1, color: this.hdsOn ? Tokens.accentGlass : Tokens.accent })
-                  .shadow(Mat.cardShadow(this.hdsOn))
-                  .alignItems(VerticalAlign.Center)
-                }
-                .transition(Motion.panelTransition(this.motionMode))
-              }
-
               if (this.rowCount === 0) {
                 ListItem() {
                   SessionListEmptyView({
@@ -1250,35 +1278,42 @@ export struct SessionList {
                     .animation(this.listEntered && idx < 18
                       ? Motion.bloomHeaderScaleAnimByDist(this.wave.distanceOf(m.key, idx * 66), this.motionMode, 20)
                       : null)
+                    .transition(this.listDiffAnim
+                      ? TransitionEffect.OPACITY.animation({ duration: 180, curve: Motion.std })
+                      : TransitionEffect.IDENTITY)
                   } else {
                     ListItem() {
-                      SessionTile({
-                        row: m.row,
-                        preview: m.preview,
-                        count: m.count,
-                        archivedView: this.archivedView,
-                        selectMode: this.selectOn,
-                        checked: this.selected.indexOf(m.row.id) >= 0,
-                        caps: this.capsForRow(m.row),
-                        onToggle: () => { this.toggleOne(m.row.id); },
-                        onLongSelect: () => { this.enterSelect(m.row.id); },
-                        onTap: () => {
-                          Haptics.tap();
-                          Unread.markRead(m.row.id);
-                          const p: ChatParam = { id: m.row.id, title: m.row.title };
-                          this.stack.pushPathByName('chat', p);
-                        },
-                        onRename: () => {
-                          this.renameId = m.row.id;
-                          this.renameText = m.row.title;
-                          this.renameOn = true;
-                        },
-                        onPin: () => { void this.doPin(m.row); },
-                        onArchive: () => { void this.doArchiveOrRestore(m.row, this.archivedView); },
-                        onDelete: () => { void this.doDelete(m.row); },
-                        onCopyId: () => { void copyText(m.row.id, '已复制会话 ID'); },
-                        onFork: () => { void this.doFork(m.row); }
-                      })
+                      Column() {
+                        SessionTile({
+                          row: m.row,
+                          preview: m.preview,
+                          count: m.count,
+                          archivedView: this.archivedView,
+                          selectMode: this.selectOn,
+                          checked: this.selected.indexOf(m.row.id) >= 0,
+                          caps: this.capsForRow(m.row),
+                          onToggle: () => { this.toggleOne(m.row.id); },
+                          onLongSelect: () => { this.enterSelect(m.row.id); },
+                          onTap: () => {
+                            Haptics.tap();
+                            Unread.markRead(m.row.id);
+                            const p: ChatParam = { id: m.row.id, title: m.row.title };
+                            this.stack.pushPathByName('chat', p);
+                          },
+                          onRename: () => {
+                            this.renameId = m.row.id;
+                            this.renameText = m.row.title;
+                            this.renameOn = true;
+                          },
+                          onPin: () => { void this.doPin(m.row); },
+                          onArchive: () => { void this.doArchiveOrRestore(m.row, this.archivedView); },
+                          onDelete: () => { void this.doDelete(m.row); },
+                          onCopyId: () => { void copyText(m.row.id, '已复制会话 ID'); },
+                          onFork: () => { void this.doFork(m.row); }
+                        })
+                      }
+                      .width('100%')
+                      .geometryTransition(this.pinAnimId === m.row.id ? ('pin_fly_' + m.row.id) : '', { follow: true })
                     }
                     .onAreaChange((_old: Area, area: Area) => {
                       if (idx < 18) {
@@ -1299,6 +1334,12 @@ export struct SessionList {
                     .animation(this.listEntered && idx < 18
                       ? Motion.bloomScaleAnimByDist(this.wave.distanceOf(m.key, idx * 82), this.motionMode, 20)
                       : null)
+                    .transition(this.listDiffAnim
+                      ? (this.pinAnimId === m.row.id
+                        ? TransitionEffect.OPACITY.animation({ duration: 200, curve: Motion.std })
+                        : TransitionEffect.OPACITY.animation({ duration: 180, curve: Motion.std })
+                          .combine(TransitionEffect.scale({ x: 0.94, y: 0.94 }).animation(Motion.flagshipSpring())))
+                      : TransitionEffect.IDENTITY)
                     .swipeAction(this.capsForRow(m.row).archivePin
                       ? {
                           end: {

@@ -168,6 +168,12 @@ export class Motion {
     return stored !== MOTION_CLASSIC;
   }
 
+  /** 深浅主题平滑切换窗口内禁止子页/顶栏重播入场绽放动画，保持原地溶解。 */
+  static isEnterSuppressed(): boolean {
+    const until: number | undefined = AppStorage.get<number>('themeSuppressUntil');
+    return until !== undefined && Date.now() < until;
+  }
+
   /**
    * 基础动效总开关：P0 + P1 基础能力已全面下沉为「经典」基线，经典与灵动两档均常驻启用。
    */

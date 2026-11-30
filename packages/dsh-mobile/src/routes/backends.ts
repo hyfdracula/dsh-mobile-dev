@@ -383,13 +383,16 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
       const total = merged.length > 0 ? Math.max(merged.length, merged[merged.length - 1]?.seq ?? merged.length) : 0
       const windowMsgs = merged.slice(-40)
       const firstSeq = windowMsgs.length > 0 ? (windowMsgs[0]?.seq ?? 1) : 1
+      const lastTurn = running
+        ? null
+        : (lastErr ? 'error' : (driver.getLastTurnStatus?.(rawId) ?? 'completed'))
       const payload = {
         ok: true,
         sessionId,
         total,
         firstSeq,
         messages: windowMsgs,
-        lastTurn: null,
+        lastTurn,
         lastErr,
         running,
         context,
@@ -807,7 +810,7 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
         queue: publicQueueView(sessionId),
         questions: buildAskPayload(driver, rawId),
         tasks: data.tasks ?? [],
-        lastTurn: null,
+        lastTurn: data.running ? null : (driver.getLastTurnStatus?.(rawId) ?? 'completed'),
         lastErr: null,
       })
       return true

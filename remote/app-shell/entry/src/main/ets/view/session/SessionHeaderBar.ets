@@ -63,9 +63,9 @@ export struct SessionHeaderBar {
 
   aboutToAppear(): void {
     this.lastTab = this.shellTab;
-    // 冷启动首帧直接以稳态呈现顶栏，消除启动屏退场后 170ms 空顶栏再弹入的细微闪烁；
+    // 冷启动首帧或深浅主题平滑切换窗口内直接以稳态呈现顶栏，消除启动屏退场及换肤时的空顶栏弹入闪烁；
     // 后续切页返回首页时仍保留完整的旗舰弹簧横扫入场动效。
-    if (!SessionHeaderBar.coldMountDone || !Motion.isFlagship(this.motionMode)) {
+    if (!SessionHeaderBar.coldMountDone || !Motion.isFlagship(this.motionMode) || Motion.isEnterSuppressed()) {
       SessionHeaderBar.coldMountDone = true;
       this.hdrEntered = true;
       return;
@@ -560,30 +560,33 @@ export struct SessionHeaderBar {
               Motion.popupMenuTransition(this.motionMode, true)
             ))
 
-            // 搜索圆钮（灵动档与展开搜索栏共享 geometryTransition 实现一镜到底）
+            // 搜索圆钮（外层承接横扫入场，内层挂载 geometryTransition，避免两者在离屏切 Tab 时冲突卡位）
             Stack() {
-              if (Motion.isVivid(this.motionMode)) {
-                SymbolGlyph($r('sys.symbol.magnifyingglass'))
-                  .fontSize(20)
-                  .fontColor([Tokens.fg])
-              } else {
-                Image($r('app.media.ic_search'))
-                  .width(20).height(20).fillColor(Tokens.fg).objectFit(ImageFit.Contain)
+              Stack() {
+                if (Motion.isVivid(this.motionMode)) {
+                  SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                    .fontSize(20)
+                    .fontColor([Tokens.fg])
+                } else {
+                  Image($r('app.media.ic_search'))
+                    .width(20).height(20).fillColor(Tokens.fg).objectFit(ImageFit.Contain)
+                }
               }
+              .width(46).height(46).borderRadius(Tokens.rPill)
+              .backgroundColor(this.pillBg())
+              .backdropBlur(this.pillBlur())
+              .border({ width: 1, color: this.pillBorderColor() })
+              .shadow(this.pillShadow())
+              .systemMaterial(this.pillMat())
+              .geometryTransition(Motion.geoId('session_search_bar', this.motionMode), { follow: true })
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+              .accessibilityText('搜索会话')
+              .onClick(() => {
+                Haptics.tap();
+                this.openSearch();
+              })
             }
-            .width(46).height(46).borderRadius(Tokens.rPill).margin({ left: 9 })
-            .backgroundColor(this.pillBg())
-            .backdropBlur(this.pillBlur())
-            .border({ width: 1, color: this.pillBorderColor() })
-            .shadow(this.pillShadow())
-            .systemMaterial(this.pillMat())
-            .geometryTransition(Motion.geoId('session_search_bar', this.motionMode), { follow: true })
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-            .accessibilityText('搜索会话')
-            .onClick(() => {
-              Haptics.tap();
-              this.openSearch();
-            })
+            .width(46).height(46).margin({ left: 9 })
             .animation(null)
             .opacity(this.hdrEntered ? 1 : 0)
             .animation(this.hdrEntered ? Motion.headerPopOpacityAnim(Motion.HEADER_DELAY_RIGHT_OUTER, this.motionMode, 220) : null)

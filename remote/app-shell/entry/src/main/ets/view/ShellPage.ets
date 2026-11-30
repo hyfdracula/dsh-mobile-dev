@@ -51,6 +51,7 @@ export struct ShellPage {
   @StorageLink('settingsSub') settingsSub: string = '';
   private tc: HdsTabsController = new HdsTabsController();
   @StorageLink('themeBg') themeBg: string = Tokens.bg;
+  @StorageLink('themeDark') themeDark: boolean = true;
   /** 通知巡检：回合 ID 记录、已提醒回合去重、运行态集合、6 秒冷却时间、待回答记录 */
   private lastTurnId: Map<string, string> = new Map<string, string>();
   private notifiedTurn: Map<string, string> = new Map<string, string>();
@@ -97,17 +98,10 @@ export struct ShellPage {
   private tickN: number = 0;
 
   aboutToAppear(): void {
-    // 换主题会重建本组件：把用户原来所在的 tab 找回来，别把他送回会话列表。
+    // 换主题会重建本组件：同步恢复用户原所在 tab，HdsTabs 直接以目标 index 挂载，杜绝首帧闪回首页。
     const saved: number | undefined = AppStorage.get<number>('shellTab');
-    if (saved !== undefined && saved > 0) {
+    if (saved !== undefined && saved >= 0) {
       this.idx = saved;
-      setTimeout(() => {
-        try {
-          this.tc.changeIndex(saved);
-        } catch (e) {
-          console.info('DSH_TAB restore skipped: ' + JSON.stringify(e));
-        }
-      }, 0);
     }
     try {
       const sup: boolean = uiMaterial.isImmersiveMaterialSupported();
@@ -238,8 +232,13 @@ export struct ShellPage {
             if (this.isActivelyViewing(row.id)) {
               Unread.markRead(row.id, scopeId);
             } else {
-              if (row.lastTurnStatus !== undefined && row.lastTurnStatus !== '') {
-                Marks.set(row.id, row.lastTurnStatus === 'completed' ? 'done' : 'interrupted');
+              const turnSt: string = (row.lastTurnStatus === undefined || row.lastTurnStatus === null)
+                ? ''
+                : String(row.lastTurnStatus).trim();
+              if (turnSt !== '') {
+                const isInterrupted: boolean = turnSt === 'interrupted' || turnSt === 'aborted' ||
+                  turnSt === 'cancelled' || turnSt === 'error';
+                Marks.set(row.id, isInterrupted ? 'interrupted' : 'done');
               } else {
                 void this.markOutcome(row.id);
               }
@@ -308,7 +307,10 @@ export struct ShellPage {
             this.watching.delete(id);
             this.wasRunning.delete(id);
             const tailSeq: number = r.messages.length > 0 ? r.messages[r.messages.length - 1].seq : r.total;
-            const kind: string = r.lastTurn !== undefined && r.lastTurn !== '' ? r.lastTurn : 'completed';
+            const rawKind: string | undefined = r.lastTurn;
+            const kind: string = (rawKind !== undefined && rawKind !== null && String(rawKind).trim() !== '')
+              ? String(rawKind).trim()
+              : 'completed';
             const turnKey: string = kind + ':' + String(tailSeq);
             if (this.notifiedTurn.get(id) !== turnKey) {
               this.notifiedTurn.set(id, turnKey);
@@ -341,17 +343,17 @@ export struct ShellPage {
     }
   }
 
-  /** 判断这一轮是「完成」还是「中断」，记到 Marks 里给列表卡片上色。 */
+  /** 判断这一轮是「完成」还是「中断」，记到 Marks 里给列表卡片上色（严格兜底 null，仅明确中断/出错才标已中断）。 */
   private async markOutcome(id: string): Promise<void> {
     try {
       const r = await this.api.messages(id, 1, true);
-      const kind: string = r.lastTurn === undefined ? '' : r.lastTurn;
-      if (kind === '') {
-        return;
-      }
-      const s: string = kind === 'completed' ? 'done' : 'interrupted';
+      const raw: string | undefined = r.lastTurn;
+      const kind: string = (raw === undefined || raw === null) ? '' : String(raw).trim();
+      const isInterrupted: boolean = kind === 'interrupted' || kind === 'aborted' ||
+        kind === 'cancelled' || kind === 'error';
+      const s: string = isInterrupted ? 'interrupted' : 'done';
       Marks.set(id, s);
-      console.info('DSH_MARK session=' + id + ' turn=' + kind + ' -> ' + s);
+      console.info('DSH_MARK session=' + id + ' turn=' + (kind !== '' ? kind : 'default') + ' -> ' + s);
     } catch (e) {
       console.info('DSH_MARK failed session=' + id);
     }
@@ -440,6 +442,7 @@ export struct ShellPage {
 
   /** 底部浮岛样式：中小大屏自适应宽度，受全局沉浸光感开关控制。 */
   private floatStyle(): HdsTabsFloatingStyle {
+    const _darkSync: boolean = this.themeDark;
     const w: HdsBarWidthRangeOptions = { smallWidth: 264, mediumWidth: 300, largeWidth: 340 };
     const style: HdsTabsFloatingStyle = { barWidth: w, barBottomMargin: 18 };
     if (this.hdsOn && Mat.isImmersiveReady()) {
@@ -448,6 +451,9 @@ export struct ShellPage {
         materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
       };
       style.systemMaterialEffect = mat;
+    }
+    if (_darkSync && false) {
+      return style;
     }
     return style;
   }
@@ -495,7 +501,7 @@ export struct ShellPage {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      HdsTabs({ controller: this.tc }) {
+      HdsTabs({ controller: this.tc, index: this.idx }) {
         TabContent() {
           SessionList({ api: this.api, machineName: this.machineName, onPickMachine: this.onPickMachine })
         }
@@ -566,6 +572,7 @@ export struct ShellPage {
         if (i !== 1) {
           AppStorage.setOrCreate('settingsBack', Date.now());
           AppStorage.setOrCreate('settingsSub', '');
+          AppStorage.setOrCreate('settingsSubStack', '');
         }
       })
       .width('100%')

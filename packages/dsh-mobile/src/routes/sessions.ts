@@ -6,6 +6,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AskBridge } from '../ask-bridge.ts'
 import type { BackendRegistry } from '../backends/registry.ts'
 import type { BackendId, BackendSessionRow } from '../backends/types.ts'
+import { readAntigravityTranscript } from '../backends/antigravity-transcript.ts'
 import { buildExportMetaJson, buildZipBuffer, renderSessionMarkdown } from '../export-zip.ts'
 import { readJson, send } from '../http-util.ts'
 import {
@@ -465,6 +466,18 @@ export function createSessionRoutes(deps: SessionRouteDeps): SessionRoutesBundle
         .slice(0, 60)
       const previews: { id: string; preview: string; count: number }[] = []
       for (const id of ids) {
+        if (id.startsWith('antigravity:')) {
+          const rawId = id.slice('antigravity:'.length)
+          try {
+            const snap = readAntigravityTranscript(rawId)
+            if (snap && snap.preview !== '') {
+              previews.push({ id, preview: snap.preview, count: snap.messages.length })
+            }
+          } catch {
+            // 跳过不可读的 Antigravity 转录。
+          }
+          continue
+        }
         const file = findSessionFile(id)
         if (file === null) continue
         try {

@@ -130,10 +130,7 @@ export struct PendingBoard {
     if (q > 0 && q === total) {
       return '排队 ';
     }
-    if (q > 0) {
-      return '待发 ';
-    }
-    return '待发附件 ';
+    return '待发 ';
   }
 
   private previewText(): string {
@@ -141,15 +138,12 @@ export struct PendingBoard {
       return '';
     }
     const first: string = this.rows[0].title.replace(/\s+/g, ' ').trim();
-    if (first === '') {
-      return '点击查看待发送列表';
-    }
     return first;
   }
 
   private listHeight(): number {
-    const rowH: number = 46;
-    const rawH: number = Math.min(this.rows.length, 4) * rowH;
+    const rowH: number = 44;
+    const rawH: number = Math.min(this.rows.length, 4) * rowH + 10;
     if (this.cardH > rowH) {
       return Math.min(rawH, this.cardH);
     }
@@ -158,13 +152,12 @@ export struct PendingBoard {
 
   @Builder
   dragChip(r: PendRow) {
-    Row({ space: 8 }) {
-      Text(r.kind === 'queue' ? '排队' : '附件')
-        .fontSize(Tokens.fsCaption)
-        .fontColor(Tokens.accent)
-        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-        .borderRadius(Tokens.rXs)
-        .backgroundColor(Tokens.accentSoft)
+    Row({ space: 6 }) {
+      if (r.kind !== 'queue') {
+        SymbolGlyph($r('sys.symbol.doc_text_fill'))
+          .fontSize(13)
+          .fontColor([Tokens.accent])
+      }
       Text(r.title)
         .fontSize(Tokens.fsBody)
         .fontColor(Tokens.fg)
@@ -181,20 +174,18 @@ export struct PendingBoard {
 
   @Builder
   rowView(r: PendRow) {
-    Row({ space: 8 }) {
+    Row({ space: 6 }) {
       Text('≡')
         .fontSize(14)
         .fontColor(Tokens.dim2)
         .width(16)
         .textAlign(TextAlign.Center)
 
-      Text(r.kind === 'queue' ? '排队' : '附件')
-        .fontSize(Tokens.fsCaption)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(r.kind === 'queue' ? Tokens.accent : Tokens.dim)
-        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-        .borderRadius(Tokens.rXs)
-        .backgroundColor(r.kind === 'queue' ? Tokens.accentSoft : Mat.subCardBg(this.hdsOn))
+      if (r.kind !== 'queue') {
+        SymbolGlyph($r('sys.symbol.doc_text_fill'))
+          .fontSize(13)
+          .fontColor([Tokens.dim])
+      }
 
       Column({ space: 1 }) {
         Text(r.title)
@@ -215,37 +206,43 @@ export struct PendingBoard {
       .alignItems(HorizontalAlign.Start)
 
       if (r.kind === 'queue') {
-        Text('编辑')
-          .fontSize(Tokens.fsCaption)
-          .fontColor(Tokens.fg)
-          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.subCardBg(this.hdsOn))
-          .border(Mat.subCardBorder(this.hdsOn))
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-          .onClick(() => {
-            Haptics.tap();
-            this.onEdit(r);
-          })
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.square_and_pencil'))
+            .fontSize(13)
+            .fontColor([Tokens.dim])
+        }
+        .width(26)
+        .height(26)
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Mat.subCardBg(this.hdsOn))
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+        .accessibilityText('编辑')
+        .onClick(() => {
+          Haptics.tap();
+          this.onEdit(r);
+        })
 
-        Text('立即')
-          .fontSize(Tokens.fsCaption)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accent)
-          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accentSoft)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-          .onClick(() => {
-            Haptics.tap();
-            this.onFire(r);
-          })
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.paperplane_fill'))
+            .fontSize(12)
+            .fontColor([Tokens.accent])
+        }
+        .width(26)
+        .height(26)
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Tokens.accentSoft)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+        .accessibilityText('立即发送')
+        .onClick(() => {
+          Haptics.tap();
+          this.onFire(r);
+        })
       }
 
       Stack({ alignContent: Alignment.Center }) {
         Image($r('app.media.ic_close'))
-          .width(12)
-          .height(12)
+          .width(11)
+          .height(11)
           .fillColor(Tokens.dim)
           .objectFit(ImageFit.Contain)
       }
@@ -261,8 +258,8 @@ export struct PendingBoard {
       })
     }
     .width('100%')
-    .height(44)
-    .padding({ left: 10, right: 8 })
+    .height(40)
+    .padding({ left: 8, right: 6 })
     .borderRadius(Tokens.rMd)
     .backgroundColor(this.hdsOn
       ? (this.themeDark ? '#26FFFFFF' : '#B8FFFFFF')
@@ -296,7 +293,7 @@ export struct PendingBoard {
         }
         .width('100%')
         .height(this.listHeight())
-        .scrollBar(BarState.Auto)
+        .scrollBar(BarState.Off)
         .padding({ left: 6, right: 6, top: 6, bottom: 4 })
         .transition(Motion.panelTransition(this.motionMode))
         .onItemDragStart((_event: ItemDragInfo, itemIndex: number): CustomBuilder => {
@@ -321,7 +318,7 @@ export struct PendingBoard {
           .color(this.hdsOn ? (this.themeDark ? '#24FFFFFF' : '#260F172A') : Tokens.lineSoft)
       }
 
-      // 抽屉底部常驻把手条（始终贴近输入区，点击向上展开或收起）
+      // 抽屉底部常驻把手条（极简无冗余提示文案：仅保留数量徽标、收起态首条预览与展开箭头）
       Row({ space: 8 }) {
         Row({ space: 0 }) {
           Text(this.badgePrefix())
@@ -339,33 +336,34 @@ export struct PendingBoard {
         .backgroundColor(Tokens.accent)
         .scale({ x: this.badgePulse ? 1.08 : 1, y: this.badgePulse ? 1.08 : 1 })
 
-        Text(this.expanded ? '拖拽调整顺序或立即发送' : this.previewText())
-          .fontSize(Tokens.fsFoot)
-          .fontColor(Tokens.fg)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
+        if (!this.expanded) {
+          Text(this.previewText())
+            .fontSize(Tokens.fsFoot)
+            .fontColor(Tokens.fg)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        } else {
+          Blank()
+        }
 
-        Row({ space: 4 }) {
-          Text(this.expanded ? '收起' : '展开')
-            .fontSize(Tokens.fsCaption)
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.chevron_down'))
+            .fontSize(13)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accent)
-          Image($r('app.media.ic_back'))
-            .width(11)
-            .height(11)
-            .fillColor(Tokens.accent)
-            .rotate({ angle: this.expanded ? -90 : 90 })
+            .fontColor([Tokens.accent])
+            .rotate({ angle: this.expanded ? 0 : 180 })
             .animation(Motion.flagshipSpring())
         }
-        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+        .width(26)
+        .height(26)
         .borderRadius(Tokens.rPill)
         .backgroundColor(Tokens.accentSoft)
-        .alignItems(VerticalAlign.Center)
+        .accessibilityText(this.expanded ? '收起' : '展开')
       }
       .width('100%')
-      .height(40)
-      .padding({ left: 10, right: 10 })
+      .height(38)
+      .padding({ left: 10, right: 8 })
       .alignItems(VerticalAlign.Center)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
       .onClick(() => {

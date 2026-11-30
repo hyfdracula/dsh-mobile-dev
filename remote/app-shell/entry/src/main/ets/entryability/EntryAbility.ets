@@ -35,16 +35,17 @@ export default class EntryAbility extends UIAbility {
 
   /** 系统深浅色变更时同步到 AppStorage，供跟随系统模式实时刷新（忽略手动固定深/浅色触发的回调） */
   onConfigurationUpdate(newConfig: Configuration): void {
+    const mode: string = AppStorage.get<string>('themeMode') ?? THEME_AUTO;
     if (isApplyingColorMode()) {
       return;
     }
-    const mode: string = AppStorage.get<string>('themeMode') ?? THEME_AUTO;
     if (mode !== THEME_AUTO) {
       return;
     }
     if (newConfig.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK ||
       newConfig.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT) {
       const isDark: boolean = newConfig.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+      console.info('DSH_THEME cfgUpdate mode=' + mode + ' sysDark=' + isDark);
       AppStorage.setOrCreate('sysDark', isDark);
       AppStorage.setOrCreate('sysConfigTick', Date.now());
     }

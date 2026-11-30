@@ -665,4 +665,51 @@ export class SessionDataSource implements IDataSource {
       this.listeners[i].onDataReloaded();
     }
   }
+
+  /**
+   * 增量差异更新（置顶 / 取消置顶 / 归档 / 删除专用）：
+   * 精确派发 onDataDelete 与 onDataAdd，配合 animateTo + geometryTransition 让卡片顺滑飞升/归位与邻卡避让。
+   */
+  replaceWithDiff(next: RowModel[]): void {
+    const nextKeys: Set<string> = new Set<string>();
+    for (let i = 0; i < next.length; i++) {
+      nextKeys.add(next[i].key);
+    }
+    const cur: RowModel[] = this.items.slice();
+    // 1. 逆序移除已变更/移出/消失的项
+    for (let i = cur.length - 1; i >= 0; i--) {
+      if (!nextKeys.has(cur[i].key)) {
+        cur.splice(i, 1);
+        this.items = cur;
+        for (let l = 0; l < this.listeners.length; l++) {
+          this.listeners[l].onDataDelete(i);
+        }
+      }
+    }
+    // 2. 正序插入新项；若剩余旧项发生纯顺序重排则回退到全量刷新保一致性
+    for (let j = 0; j < next.length; j++) {
+      if (j < cur.length && cur[j].key === next[j].key) {
+        continue;
+      }
+      let dupIdx: number = -1;
+      for (let k = j + 1; k < cur.length; k++) {
+        if (cur[k].key === next[j].key) {
+          dupIdx = k;
+          break;
+        }
+      }
+      if (dupIdx >= 0) {
+        this.replaceAll(next);
+        return;
+      }
+      cur.splice(j, 0, next[j]);
+      this.items = cur;
+      for (let l = 0; l < this.listeners.length; l++) {
+        this.listeners[l].onDataAdd(j);
+      }
+    }
+    if (cur.length !== next.length) {
+      this.replaceAll(next);
+    }
+  }
 }

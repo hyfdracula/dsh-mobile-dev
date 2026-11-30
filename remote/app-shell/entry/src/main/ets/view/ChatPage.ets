@@ -266,7 +266,7 @@ export struct ChatPage {
   aboutToAppear(): void {
     this.alive = true;
     this.gen++;
-    if (Motion.isFlagship(this.motionMode)) {
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
       this.hdrEntered = false;
       this.hdrTimer = setTimeout(() => {
         this.hdrTimer = -1;
@@ -604,9 +604,7 @@ export struct ChatPage {
     if (scrollY > 2) {
       return kbDelta;
     }
-    const dockH: number = this.bottomStackH > 0
-      ? this.bottomStackH
-      : ((this.inputH > 0 ? this.inputH : 108) + this.pendH);
+    const dockH: number = this.restingDockHeight();
     const effPageH: number = this.pageH > 200 ? this.pageH : (this.winH > 200 ? this.winH : 820);
     const raisedTop: number = effPageH - dockH - this.padForKb(nextKb) - 8;
     if (this.tailMarkerY <= 0) {
@@ -2016,12 +2014,36 @@ export struct ChatPage {
     return this.padForKb(this.kbH);
   }
 
-  /** 列表底部真实占位高度：固定采用静息底部安全边距，软键盘推起全程走 Rosen GPU translate 零重排 */
+  /**
+   * 底部输入区在任务步骤卡与排队抽屉处于折叠静息态时的确定性占位高度：
+   * 绝不随 TaskStepsCard 或 PendingBoard 展开/收起动态伸缩，彻底杜绝列表底部占位突变引发上方气泡跳变。
+   */
+  private restingDockHeight(): number {
+    let h: number = this.inputH > 0 ? this.inputH : 108;
+    if (this.pendImgs.length > 0) {
+      h += 74;
+    }
+    if (this.planActive) {
+      h += 42;
+    }
+    if (this.cmdBusyText !== '' && !this.attachOn) {
+      h += 38;
+    }
+    if (this.tasks.length > 0 && !this.attachOn) {
+      h += 46;
+    }
+    if (this.pendFiles.length + this.queueItems.length > 0) {
+      h += 46;
+    }
+    if (this.rescue.length > 0) {
+      h += 54;
+    }
+    return h;
+  }
+
+  /** 列表底部真实占位高度：固定采用静息底部安全边距与折叠态停靠高度，展开/收起抽屉与键盘开合全程零重排跳变 */
   private listBottomSpacerHeight(): number {
-    const dockH: number = this.bottomStackH > 0
-      ? this.bottomStackH
-      : ((this.inputH > 0 ? this.inputH : 108) + this.pendH);
-    return dockH + this.padForKb(0) + 6;
+    return this.restingDockHeight() + this.padForKb(0) + 6;
   }
 
   private ctxUsed(): number {
@@ -2721,11 +2743,6 @@ export struct ChatPage {
                     onHeight: (h: number): void => {
                       if (Math.abs(h - this.pendH) > 1) {
                         this.pendH = h;
-                        if (h > 0 && this.atBottom) {
-                          setTimeout(() => {
-                            if (this.alive) this.scroller.scrollEdge(Edge.Bottom);
-                          }, 40);
-                        }
                       }
                     }
                   })
@@ -2984,40 +3001,7 @@ export struct ChatPage {
             .onAreaChange((_oldVal: Area, newVal: Area) => {
               const h: number = Number(newVal.height);
               if (h > 0 && Math.abs(h - this.bottomStackH) > 1) {
-                const prevH: number = this.bottomStackH;
-                const deltaH: number = prevH > 0 ? (h - prevH) : 0;
                 this.bottomStackH = h;
-                if (this.kbH > 0 && this.atBottom) {
-                  const nextLift: number = this.computeTargetBubbleLift(this.kbH);
-                  if (Math.abs(nextLift - this.kbVisualLift) > 1) {
-                    try {
-                      this.getUIContext().animateTo(Motion.kbSlotAnim(18, this.motionMode), () => {
-                        this.kbVisualLift = nextLift;
-                      });
-                    } catch (_e) {
-                      this.kbVisualLift = nextLift;
-                    }
-                  }
-                }
-                if (deltaH > 2 && this.atBottom && !this.loading) {
-                  setTimeout(() => {
-                    if (!this.alive || !this.atBottom) return;
-                    try {
-                      const curY: number = this.scroller.currentOffset()?.yOffset ?? 0;
-                      this.scroller.scrollTo({
-                        xOffset: 0,
-                        yOffset: curY + deltaH,
-                        animation: {
-                          duration: 360,
-                          curve: Motion.kbListFollowCurve(this.motionMode),
-                          canOverScroll: false
-                        }
-                      });
-                    } catch (_e) {
-                      this.scroller.scrollEdge(Edge.Bottom);
-                    }
-                  }, 24);
-                }
               }
             })
           }

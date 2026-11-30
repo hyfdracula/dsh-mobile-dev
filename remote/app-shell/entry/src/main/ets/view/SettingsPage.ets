@@ -149,6 +149,9 @@ export struct SettingsPage {
   private linkTimer: number = -1;
   private saveTimer: number = -1;
   private subStack: NavPathStack = new NavPathStack();
+  private static cachedInfo: ApiInfo | null = null;
+  private static cachedBase: string = '';
+  private static cachedLan: boolean = false;
 
   private onConnProp(): void {
     if (this.wanBase !== '') {
@@ -186,6 +189,7 @@ export struct SettingsPage {
 
   private syncSubFromStack(): void {
     const names: string[] = this.subStack.getAllPathName();
+    AppStorage.setOrCreate('settingsSubStack', names.join('|'));
     if (names.length > 0) {
       this.sub = names[names.length - 1];
     } else if (this.readingMounted && this.readingRoute !== '') {
@@ -255,6 +259,26 @@ export struct SettingsPage {
     const ts: number | undefined = AppStorage.get<number>('textScale');
     this.textScaleUi = ts !== undefined && ts > 0 ? ts : 1;
     this.readVersion();
+    const suppressEnter: boolean = Motion.isEnterSuppressed();
+    if (suppressEnter) {
+      // 主题平滑重建时无动画还原用户当前停留的设置子页栈，绝不踢回根目录
+      const savedStack: string = AppStorage.get<string>('settingsSubStack') ?? '';
+      if (savedStack !== '') {
+        const parts: string[] = savedStack.split('|');
+        for (let i = 0; i < parts.length; i++) {
+          const p: string = parts[i].trim();
+          if (p !== '') {
+            this.subStack.pushPathByName(p, null, false);
+          }
+        }
+      }
+      if (SettingsPage.cachedInfo !== null) {
+        this.info = SettingsPage.cachedInfo;
+        this.base = SettingsPage.cachedBase;
+        this.lan = SettingsPage.cachedLan;
+        this.loading = false;
+      }
+    }
     this.syncSubFromStack();
     const nd: boolean | undefined = AppStorage.get<boolean>('notifyDone');
     const nb: boolean | undefined = AppStorage.get<boolean>('notifyBgOnly');
@@ -265,7 +289,7 @@ export struct SettingsPage {
     this.editBase = this.wanBase;
     this.editToken = this.token0;
     this.lastTab = this.shellTab;
-    if (!Motion.isFlagship(this.motionMode)) {
+    if (!Motion.isFlagship(this.motionMode) || suppressEnter) {
       this.rootEntered = true;
     } else if (this.shellTab === 1) {
       this.rootEntered = false;
@@ -349,11 +373,16 @@ export struct SettingsPage {
   }
 
   private async load(): Promise<void> {
-    this.loading = true;
+    if (this.info === null) {
+      this.loading = true;
+    }
     try {
       this.info = await this.api.info();
       this.base = this.api.currentBase();
       this.lan = this.api.isLan();
+      SettingsPage.cachedInfo = this.info;
+      SettingsPage.cachedBase = this.base;
+      SettingsPage.cachedLan = this.lan;
       this.err = '';
     } catch (e) {
       this.err = (e as Error).message;

@@ -471,8 +471,20 @@ export class AntigravityBackend extends AcpSessionBackend {
     }
   }
 
+  /** 记录每个会话最近一次明确记录的回合结束态（completed / interrupted / error），避免网关返回 null 被误判为已中断。 */
+  private lastTurnStatusBySession = new Map<string, string>()
+
+  getLastTurnStatus(rawId: string): string | null {
+    const realId = this.resolveRawId(rawId)
+    if (this.isRunning(realId)) return null
+    return this.lastTurnStatusBySession.get(realId) ?? 'completed'
+  }
+
   private triggerNotify(rawId: string, kind: 'done' | 'asking', status?: string): void {
     const realId = this.resolveRawId(rawId)
+    if (kind === 'done') {
+      this.lastTurnStatusBySession.set(realId, status || 'completed')
+    }
     const title = this.sessions.get(realId)?.title || this.defaultSessionTitle(false)
     const hook = (this as unknown as { notifyHook?: ((e: { sessionId: string; title: string; kind: 'done' | 'asking'; status?: string }) => void) | null }).notifyHook
     try {
@@ -560,6 +572,7 @@ export class AntigravityBackend extends AcpSessionBackend {
   ): Promise<{ ok: boolean; runId?: string; status?: string }> {
     const realId = this.resolveRawId(rawId)
     clearAntigravityAborted(realId)
+    this.lastTurnStatusBySession.delete(realId)
     this.bridgeBus?.clearAbort('antigravity', realId)
     this.deletedRawIds.delete(realId)
 
@@ -669,6 +682,7 @@ export class AntigravityBackend extends AcpSessionBackend {
   override async abort(rawId: string): Promise<boolean> {
     const realId = this.resolveRawId(rawId)
     markAntigravityAborted(realId)
+    this.lastTurnStatusBySession.set(realId, 'interrupted')
     this.bridgeBus?.requestAbort('antigravity', realId)
     setAntigravityBridgeLiveHint(realId, { running: false })
     const acpAborted = super.isRunning(realId) ? await super.abort(realId) : false
@@ -887,6 +901,8 @@ export class AntigravityBackend extends AcpSessionBackend {
 
       if (disk.running || this.bridgeBus?.isSessionRunningViaBridge('antigravity', row.rawId)) {
         row.running = true
+      } else {
+        row.lastTurnStatus = this.lastTurnStatusBySession.get(row.rawId) ?? 'completed'
       }
       if (disk.model && !row.model) {
         const pm = this.presentModelSelection(disk.model)
@@ -912,17 +928,24 @@ export class AntigravityBackend extends AcpSessionBackend {
     archivedRows.sort((a, b) => b.updatedAt - a.updatedAt)
     const slicedActive = activeRows.slice(0, limit)
 
-    // 对前 8 条活跃会话读取增量磁盘转录，确保列表摘要始终展示最新一条消息而非首句
-    let lazyReads = 0
+    // 对所有置顶及前 12 条活跃会话增量校准磁盘转录，确保列表摘要始终实时反映最新一条消息而非陈旧缓存
+    const refreshTargets: BackendSessionRow[] = []
+    const seenRefresh = new Set<string>()
     for (const row of slicedActive) {
-      if (lazyReads >= 8) break
-      const disk = probeAntigravityDiskActivity(row.rawId)
-      if (disk.preview) {
-        row.preview = disk.preview
-        continue
+      if (row.pinned && !seenRefresh.has(row.rawId)) {
+        seenRefresh.add(row.rawId)
+        refreshTargets.push(row)
       }
+    }
+    for (const row of slicedActive) {
+      if (refreshTargets.length >= 12) break
+      if (!seenRefresh.has(row.rawId)) {
+        seenRefresh.add(row.rawId)
+        refreshTargets.push(row)
+      }
+    }
+    for (const row of refreshTargets) {
       const snap = readAntigravityTranscript(row.rawId)
-      lazyReads += 1
       if (!snap) continue
       if (snap.preview) row.preview = snap.preview
       if (snap.running) row.running = true

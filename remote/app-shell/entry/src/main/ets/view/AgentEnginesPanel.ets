@@ -435,7 +435,7 @@ export struct AgentEnginesPanel {
     if (cachedTpls.length > 0) {
       this.templates = cachedTpls;
     }
-    if (Motion.isFlagship(this.motionMode)) {
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
       this.entered = false;
       this.enterTimer = setTimeout(() => {
         this.enterTimer = -1;
