@@ -9,6 +9,7 @@ import type { ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
 import type { BridgeBus, BridgeHookEvent } from '../bridge/bridge-bus.ts'
+import { registerModelContextWindow } from '../context-usage.ts'
 import { getExternalSessionMeta, patchExternalSessionMeta } from '../state.ts'
 import { AcpSessionBackend, type AcpCliSpec } from './acp-backend.ts'
 import { killProcessTree, resolveCliCommand, spawnCli } from './process-util.ts'
@@ -445,6 +446,12 @@ export class OpenCodeBackend extends AcpSessionBackend {
           if (seen.has(fullId)) continue
           seen.add(fullId)
           const mName = typeof m.name === 'string' && m.name ? `${m.name} (${pName})` : fullId
+          const limitObj = m.limit && typeof m.limit === 'object' ? (m.limit as Record<string, unknown>) : null
+          const ctxLimit = Number(limitObj?.context ?? 0)
+          if (Number.isFinite(ctxLimit) && ctxLimit > 0) {
+            registerModelContextWindow(fullId, ctxLimit)
+            registerModelContextWindow(mid, ctxLimit)
+          }
           out.push({ id: fullId, name: mName, provider: pid })
         }
       }

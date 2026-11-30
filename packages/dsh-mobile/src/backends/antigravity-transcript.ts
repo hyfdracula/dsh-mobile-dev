@@ -14,6 +14,7 @@ import {
   buildContextUsage,
   createEmptyContextBuckets,
   estimateTextTokens,
+  registerModelContextWindow,
   type ContextRawBuckets,
 } from '../context-usage.ts'
 import type { ContextUsage, SessionStats } from '../projections.ts'
@@ -107,6 +108,8 @@ interface ParsedSessionState {
   walCacheState: AntigravityLiveState | null
   walCacheFromGrace: boolean
   lastRunningTrueAt: number
+  genMetaCacheSig: string
+  genMetaContextWindow: number
 }
 
 interface BridgeLiveHint {
@@ -841,6 +844,185 @@ function probeSqliteLiveState(rawId: string, state?: ParsedSessionState): Antigr
   return fallback
 }
 
+function readProtoVarint(buf: Uint8Array, pos: number): { val: number; next: number } | null {
+  let val = 0
+  let shift = 0
+  let i = pos
+  while (i < buf.length && shift <= 49) {
+    const b = buf[i++]!
+    val += (b & 0x7f) * (2 ** shift)
+    if ((b & 0x80) === 0) return { val, next: i }
+    shift += 7
+  }
+  return null
+}
+
+function skipProtoValue(buf: Uint8Array, pos: number, wireType: number): number {
+  if (wireType === 0) {
+    const v = readProtoVarint(buf, pos)
+    return v ? v.next : buf.length
+  }
+  if (wireType === 1) return Math.min(buf.length, pos + 8)
+  if (wireType === 2) {
+    const len = readProtoVarint(buf, pos)
+    return len ? Math.min(buf.length, len.next + len.val) : buf.length
+  }
+  if (wireType === 5) return Math.min(buf.length, pos + 4)
+  return buf.length
+}
+
+/**
+ * 轻量跳扫 Antigravity SQLite `gen_metadata` 最新 protobuf 载荷，
+ * 提取权威模型标识（3.28）与服务端实际上下文窗口上限（3.13.2.22，如 1048576）。
+ */
+function parseGenMetaContextWindow(raw: Uint8Array): { model: string; contextWindow: number } {
+  let model = ''
+  let contextWindow = 0
+
+  const scan3132 = (sub: Uint8Array): void => {
+    let p = 0
+    while (p < sub.length) {
+      const tag = readProtoVarint(sub, p)
+      if (!tag) break
+      const fn = Math.floor(tag.val / 8)
+      const wt = tag.val & 7
+      p = tag.next
+      if (fn === 22 && wt === 0) {
+        const v = readProtoVarint(sub, p)
+        if (v && v.val >= 32_000 && v.val <= 16_000_000) {
+          contextWindow = Math.round(v.val)
+        }
+        p = v ? v.next : sub.length
+      } else {
+        p = skipProtoValue(sub, p, wt)
+      }
+    }
+  }
+
+  const scan313 = (sub: Uint8Array): void => {
+    let p = 0
+    while (p < sub.length) {
+      const tag = readProtoVarint(sub, p)
+      if (!tag) break
+      const fn = Math.floor(tag.val / 8)
+      const wt = tag.val & 7
+      p = tag.next
+      if (fn === 2 && wt === 2) {
+        const len = readProtoVarint(sub, p)
+        if (!len) break
+        const end = Math.min(sub.length, len.next + len.val)
+        scan3132(sub.subarray(len.next, end))
+        p = end
+      } else {
+        p = skipProtoValue(sub, p, wt)
+      }
+    }
+  }
+
+  const scan3 = (sub: Uint8Array): void => {
+    let p = 0
+    while (p < sub.length) {
+      const tag = readProtoVarint(sub, p)
+      if (!tag) break
+      const fn = Math.floor(tag.val / 8)
+      const wt = tag.val & 7
+      p = tag.next
+      if (fn === 13 && wt === 2) {
+        const len = readProtoVarint(sub, p)
+        if (!len) break
+        const end = Math.min(sub.length, len.next + len.val)
+        scan313(sub.subarray(len.next, end))
+        p = end
+      } else if (fn === 28 && wt === 2) {
+        const len = readProtoVarint(sub, p)
+        if (!len) break
+        const end = Math.min(sub.length, len.next + len.val)
+        if (len.val > 0 && len.val < 128) {
+          model = Buffer.from(sub.subarray(len.next, end)).toString('utf8').trim()
+        }
+        p = end
+      } else {
+        p = skipProtoValue(sub, p, wt)
+      }
+    }
+  }
+
+  let pos = 0
+  while (pos < raw.length) {
+    const tag = readProtoVarint(raw, pos)
+    if (!tag) break
+    const fn = Math.floor(tag.val / 8)
+    const wt = tag.val & 7
+    pos = tag.next
+    if (fn === 3 && wt === 2) {
+      const len = readProtoVarint(raw, pos)
+      if (!len) break
+      const end = Math.min(raw.length, len.next + len.val)
+      scan3(raw.subarray(len.next, end))
+      pos = end
+      if (contextWindow > 0 && model !== '') break
+    } else {
+      pos = skipProtoValue(raw, pos, wt)
+    }
+  }
+
+  return { model, contextWindow }
+}
+
+function readAntigravityDbContextWindow(rawId: string, state: ParsedSessionState): number {
+  const dbPath = antigravityDbPath(rawId)
+  const walPath = `${dbPath}-wal`
+  let sig = ''
+  try {
+    if (!existsSync(dbPath)) return state.genMetaContextWindow
+    const stDb = statSync(dbPath)
+    sig = `${String(Math.round(stDb.mtimeMs))}:${String(stDb.size)}`
+    if (existsSync(walPath)) {
+      const stWal = statSync(walPath)
+      sig += `|${String(Math.round(stWal.mtimeMs))}:${String(stWal.size)}`
+    }
+  } catch {
+    return state.genMetaContextWindow
+  }
+
+  if (state.genMetaCacheSig === sig && state.genMetaContextWindow > 0) {
+    return state.genMetaContextWindow
+  }
+
+  const DatabaseSync = getSqliteCtor()
+  if (!DatabaseSync) return state.genMetaContextWindow
+
+  let db: SqliteDbLike | null = null
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true })
+    const rows = db.prepare('SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 1').all()
+    const blob = rows[0]?.data
+    if (blob instanceof Uint8Array && blob.length > 0) {
+      const parsed = parseGenMetaContextWindow(blob)
+      if (parsed.model && !state.model) {
+        state.model = parsed.model
+      }
+      if (parsed.contextWindow > 0) {
+        state.genMetaContextWindow = parsed.contextWindow
+        state.genMetaCacheSig = sig
+        const modelKey = parsed.model || state.model
+        if (modelKey) {
+          registerModelContextWindow(modelKey, parsed.contextWindow)
+        }
+      }
+    }
+  } catch {
+    // 锁冲突或旧版表结构时静默沿用已有值
+  } finally {
+    try {
+      db?.close()
+    } catch {
+      // ignore
+    }
+  }
+  return state.genMetaContextWindow
+}
+
 function touchCache(rawId: string, state: ParsedSessionState): void {
   cache.delete(rawId)
   cache.set(rawId, state)
@@ -1281,6 +1463,8 @@ export function readAntigravityTranscript(rawId: string): AntigravityTranscriptS
       walCacheState: null,
       walCacheFromGrace: false,
       lastRunningTrueAt: 0,
+      genMetaCacheSig: '',
+      genMetaContextWindow: 0,
     }
   }
 
@@ -1395,7 +1579,8 @@ export function readAntigravityTranscript(rawId: string): AntigravityTranscriptS
   const fullCtx = alreadyFull ? null : readFullTranscriptContext(rawId)
   const effectivePrompt = Math.max(state.lastPromptTokens, fullCtx?.promptTokens ?? 0)
   const effectiveModel = state.model || fullCtx?.model || ''
-  const context = buildContextUsage(effectivePrompt, effectiveModel, fullCtx?.buckets ?? state.windowBuckets)
+  const liveDbWindow = readAntigravityDbContextWindow(rawId, state)
+  const context = buildContextUsage(effectivePrompt, effectiveModel, fullCtx?.buckets ?? state.windowBuckets, liveDbWindow)
 
   const outTasks = (
     !effectiveRunning

@@ -41,6 +41,16 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.2.11',
+    date: '2026-11-30',
+    channel: 'dev',
+    summary: '升级跨引擎上下文窗口为实时动态识别（修复 Gemini 4 Neon 显示 512K 问题，同步 1M 及最新模型容量），并移除设置/控制台加载动效底层圆盘底色',
+    items: [
+      '升级上下文窗口解析器（context-usage.ts + Antigravity/OpenCode/OpenClaw 驱动）：优先直读 Antigravity SQLite gen_metadata 权威上下文窗口上限（如 Gemini 4 Neon 1M = 1,048,576）、各引擎动态模型目录（limit.context / contextWindow）及后台按天静默更新的公开模型能力缓存（~/.dsh/model-context-cache.json），并更新 2026 主流模型兜底表，确保上下文上限自动跟随最新模型规格',
+      '优化全站设置、预设与控制台的统一页面加载态（PageLoadingState）：移除旋转加载球下方的圆盘底色与边框，保持纯粹通透的品牌蓝原生加载动效'
+    ]
+  },
+  {
     version: 'v3.2.10',
     date: '2026-11-30',
     channel: 'dev',

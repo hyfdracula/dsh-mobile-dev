@@ -202,7 +202,7 @@
     - **现象**：旧版 `BigEditorOverlay` 展开长文输入时用全屏实色遮罩覆盖页面并切换 `.hideTitleBar(this.bigEditOn)`，导致键盘焦点丢失/闪降、光标与输入法组合态中断、附件与排队/插队按钮消失、顶栏跳动；若直接撑高输入框并让 `onAreaChange` 更新 `inputH`/`bottomStackH`，又会触发聊天列表 `listBottomSpacerHeight()` 跳变。
     - **根因与解法**：`ChatPage` 采用**原地液态玻璃展开（`composerExpanded`）**，全程保持同一个 `TextArea` 实例不卸载，仅经 `Motion.std` 贝塞尔动画平滑调整 `constraintSize`（按 `pageH - kbH - topInset` 动态避让顶栏与键盘）并叠放暗化遮罩、顶部拖拽条/字数行数统计/清空/收起头栏；展开态自动切换 `EnterKeyType.NEW_LINE` 防止误触「回车发送」，`onAreaChange` 在 `composerExpanded === true` 时冻结 `inputH`/`bottomStackH` 确保列表零跳变，且 `.hideTitleBar` 不再绑定编辑态；待发送队列编辑保留 `BigEditorOverlay.ets` 但重写为同款悬浮液态玻璃卡并自动聚焦 `TextArea`。
 
-### 5.2 Windows 电脑端网关与多引擎十五大深坑
+### 5.2 Windows 电脑端网关与多引擎十六大深坑
 
 1. **Windows CLI 子进程派生与进程树清理坑**
    - Windows 下 npm 全局命令多为 `.cmd` / `.ps1` 批处理包装，直接 `child_process.spawn('claude', ...)` 会报 `ENOENT` 或 `EINVAL`；所有外部 CLI 必须经 `gateway/src/backends/process-util.ts` 的 `resolveCliCommand` 解析真实入口并经 `spawnCli` 启动，中断或超时回收必须调用 `killProcessTree`（`taskkill /T /F`）清理整棵子进程树。
@@ -268,6 +268,12 @@
     - **根因与解法**：
       - `openclaw-backend.ts` 优先走官方 `openclaw acp`（ACP v1 over stdio）复用宿主机已授权设备凭据实现流式对话与免配对零摩擦接入；对无法经 ACP `session/load` 绑定的已有跨渠道会话（如 Telegram / 飞书 / 主会话）及重命名、切模型、删除、中止，自动结合官方 `openclaw gateway call <method> --params ... --json` CLI 兜底并探测 `127.0.0.1:<gateway.port>` 存活状态；
       - `openclaw-store.ts` 内置 JSON5 容错解析器读取 `~/.openclaw/openclaw.json`（支持 `OPENCLAW_STATE_DIR` 覆盖），并按 `mtimeMs:size` 缓存直读 `~/.openclaw/agents/<agentId>/sessions/sessions.json` 与 `*.jsonl` 转录，精确聚合 `toolCall`/`toolResult`、上下文窗口与累计统计；`parseSessionId('openclaw:agent:main:main')` 按首个冒号切分，无损保留含多冒号的原始会话键。
+
+16. **跨引擎模型上下文窗口硬编码过时坑（四层实时动态解析体系）**
+    - **现象**：新模型或升级后的模型（如 `Gemini 4 Neon` 实际已升级至 1M / `1,048,576` tokens）若仅靠 `context-usage.ts` 里的静态 `if/else` 规则映射，会长期停留在旧值（如 `512K`）导致手机端上下文占用百分比虚高。
+    - **根因与解法**：
+      - `context-usage.ts` 升级为**四层实时自更新解析体系**：① 会话/引擎原生实测权威值 `explicitWindow`（最高优先级）——对 Antigravity，`antigravity-transcript.ts` 内置零依赖选择性 Protobuf 解析器 `parseGenMetaContextWindow`，按 `db+wal mtime:size` 缓存直读 `conversations/<id>.db` 表 `gen_metadata` 最新行的字段 `3.13.2.22`（`maxContextTokens`，实测 `1,048,576`）与 `3.28`（`model`）；② 运行期各引擎动态目录注册表 `registerModelContextWindow`（已接入 Antigravity `gen_metadata`、OpenCode `/config/providers` `limit.context`、OpenClaw `openclaw.json` `contextWindow`）；③ 每日后台非阻塞静默同步公开模型能力目录 `https://models.dev/api.json` 并原子落盘 `~/.dsh/model-context-cache.json`（24h 节流、6s 超时、无网静默降级）；④ 更新至 2026 主流系列的启发式兜底规则（`gemini-4`/`neon`/`carbon`/`argon`/`hydrogen`/`gemini` -> `1,048,576`，`claude 4.6+/5` -> `1,000,000`，`gpt-5.4+`/`4.1` -> `1,000,000`）加 `usedTokens > win` 阶梯晋升；
+      - 鸿蒙端 `Widgets.ets` 的 `PageLoadingState` 移除 `LoadingProgress` 外层的圆盘底色与边框，统一呈现无底色 `32vp` 纯品牌蓝原生加载动效。
 
 ---
 

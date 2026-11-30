@@ -144,28 +144,20 @@ export struct EmptyState {
 
 /**
  * 全站设置与控制台统一页面级加载态：
- * 柔光圆环容器 + 28vp 品牌蓝原生 LoadingProgress + 统一样式文案，消除各子页大小与对齐不一的问题。
+ * 32vp 品牌蓝无底色原生 LoadingProgress + 统一样式文案，消除各子页大小、对齐与底色不一的问题。
  */
 @Component
 export struct PageLoadingState {
   @Prop label: string = '正在加载…';
   @Prop fillHeight: boolean = true;
-  @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = true;
 
   build() {
     Column({ space: 12 }) {
-      Stack({ alignContent: Alignment.Center }) {
-        LoadingProgress()
-          .width(28)
-          .height(28)
-          .color(Tokens.accent)
-      }
-      .width(54)
-      .height(54)
-      .borderRadius(Tokens.rPill)
-      .backgroundColor(Mat.subCardBg(this.hdsOn))
-      .border(Mat.subCardBorder(this.hdsOn))
+      LoadingProgress()
+        .width(32)
+        .height(32)
+        .color(Tokens.accent)
 
       Text(this.label)
         .fontSize(Tokens.fsFoot)

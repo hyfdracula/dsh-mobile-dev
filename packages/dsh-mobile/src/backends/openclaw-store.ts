@@ -12,6 +12,7 @@ import {
   buildContextUsage,
   createEmptyContextBuckets,
   estimateTextTokens,
+  registerModelContextWindow,
 } from '../context-usage.ts'
 import type { ContextUsage, SessionStats } from '../projections.ts'
 import type { ChatMessage, ToolTrace } from '../transcript.ts'
@@ -291,6 +292,10 @@ export function readOpenClawConfig(): OpenClawConfigInfo {
             if (!mid) continue
             const fullId = mid.includes('/') ? mid : `${provId}/${mid}`
             const mname = typeof mo.name === 'string' && mo.name.trim() !== '' ? mo.name.trim() : fullId
+            const ctxWin = Number(mo.contextWindow ?? mo.context_window ?? 0)
+            if (Number.isFinite(ctxWin) && ctxWin > 0) {
+              registerModelContextWindow(fullId, ctxWin)
+            }
             pushModel(fullId, mname, provId)
           }
         }
