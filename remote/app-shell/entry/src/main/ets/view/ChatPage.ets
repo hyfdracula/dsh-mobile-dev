@@ -246,6 +246,7 @@ export struct ChatPage {
   @State private editBuf: string = '';
   @State private attachOn: boolean = false;
   @State private inputH: number = 0;
+  @State private composerH: number = 104;
   @State private bottomStackH: number = 0;
   @State private backendCaps: BackendCapabilities = defaultBackendCapabilities('dsh');
   @State private msgMenuOn: boolean = false;
@@ -2807,36 +2808,6 @@ export struct ChatPage {
     }
   }
 
-  @Builder
-  private composerGlowOverlay() {
-    Stack() {
-      // 1. 沉浸光感细腻晶体棱线（彻底移除点击蓝绿甜甜圈光晕与 pointLight）
-      if (this.hdsOn) {
-        Row()
-          .width('86%')
-          .height(1)
-          .linearGradient({
-            angle: 90,
-            colors: [
-              ['#00FFFFFF', 0.0],
-              [this.themeDark ? '#42FFFFFF' : '#B8FFFFFF', 0.5],
-              ['#00FFFFFF', 1.0]
-            ]
-          })
-          .position({ x: '7%', y: 0 })
-          .hitTestBehavior(HitTestMode.None)
-      }
-
-      // 2. AI 思考中 25 种多色流光特效（5 种配色方案 × 5 种流体动效，仅 AI 活跃思考时挂载）
-      if (this.isComposerFlowActive()) {
-        AiFlowGlow({ radius: Tokens.rCard, glowOpacity: 0.88, variant: this.flowVariant })
-      }
-    }
-    .width('100%')
-    .height('100%')
-    .hitTestBehavior(HitTestMode.None)
-  }
-
   /** HDS 标题栏内容：放回 HdsNavDestination.titleBar 以激活 HarmonyOS 6 真实沉浸光感材质，并保持四控件单行水平居中对齐 */
   @Builder
   private headerPadded() {
@@ -3327,8 +3298,36 @@ export struct ChatPage {
                 .translate({ y: -this.kbSlot1 })
               }
 
-              Column() {
-                if (this.composerExpanded) {
+              Stack({ alignContent: Alignment.TopStart }) {
+                // 底层：AI 思考中 25 组合 Canvas + displaySync 30fps 液态流光（作为真实 Stack 底层节点，彻底规避 .overlay 打断动画并保证文字锐利清晰）
+                if (this.isComposerFlowActive()) {
+                  AiFlowGlow({
+                    boxH: this.composerH,
+                    radius: Tokens.rCard,
+                    glowOpacity: 0.94,
+                    variant: this.flowVariant
+                  })
+                }
+
+                // 顶部细腻晶体棱线
+                if (this.hdsOn) {
+                  Row()
+                    .width('86%')
+                    .height(1)
+                    .linearGradient({
+                      angle: 90,
+                      colors: [
+                        ['#00FFFFFF', 0.0],
+                        [this.themeDark ? '#42FFFFFF' : '#B8FFFFFF', 0.5],
+                        ['#00FFFFFF', 1.0]
+                      ]
+                    })
+                    .position({ x: '7%', y: 0 })
+                    .hitTestBehavior(HitTestMode.None)
+                }
+
+                Column() {
+                  if (this.composerExpanded) {
                   Column() {
                     Row()
                       .width(36)
@@ -3612,18 +3611,24 @@ export struct ChatPage {
               }
               .width('100%')
               .padding({ top: 6, bottom: 6 })
-              .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
-              .backgroundEffect(Mat.composerGlassEffect(this.hdsOn, this.composerExpanded || this.attachOn || this.pendImgs.length > 0))
-              .borderRadius(Tokens.rCard)
-              .border(Mat.glassRimBorder(this.hdsOn))
-              .shadow(Mat.glassFloatShadow(this.hdsOn))
-              .overlay(this.composerGlowOverlay())
-              .clip(true)
-              .translate({ y: -this.kbSlot0 + (this.composerExpanded ? this.expandDragY : 0) })
-              .onAreaChange((oldValue: Area, newValue: Area) => {
+              .onAreaChange((_oldValue: Area, newValue: Area) => {
                 const h: number = Number(newValue.height);
-                if (!this.composerExpanded && h > 0 && Math.abs(h - this.inputH) > 1) this.inputH = h;
+                if (h > 0 && Math.abs(h - this.composerH) > 0.5) {
+                  this.composerH = h;
+                }
+                if (!this.composerExpanded && h > 0 && Math.abs(h - this.inputH) > 1) {
+                  this.inputH = h;
+                }
               })
+            }
+            .width('100%')
+            .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
+            .backgroundEffect(Mat.composerGlassEffect(this.hdsOn, this.composerExpanded || this.attachOn || this.pendImgs.length > 0))
+            .borderRadius(Tokens.rCard)
+            .border(Mat.glassRimBorder(this.hdsOn))
+            .shadow(Mat.glassFloatShadow(this.hdsOn))
+            .clip(true)
+            .translate({ y: -this.kbSlot0 + (this.composerExpanded ? this.expandDragY : 0) })
             }
             .width('100%')
             .constraintSize({ maxWidth: this.wideScreen ? 760 : 9999 })

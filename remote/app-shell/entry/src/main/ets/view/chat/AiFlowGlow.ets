@@ -1,9 +1,13 @@
+import { displaySync } from '@kit.ArkGraphics2D';
+
 /**
- * 底部输入框专属 AI 思考流光特效引擎（5 种多色配色方案 × 5 种纯 GPU 流体动效 = 25 种组合）：
- * - 全量采用纯数值 GPU 变换（translate / scale / rotate / opacity），彻底杜绝百分比字符串条件跳变与 .overlay 挂载漏播问题；
- * - 所有循环动画显式绑定 expectedFrameRateRange（0..60，期望 30fps），流光丝滑且绝不触发 LTPO 72Hz/90Hz 刷新率拉档；
+ * 底部输入框专属 AI 思考流光特效引擎（5 套多色配色方案 × 5 种液态流体动效 = 25 种组合）：
+ * - 基于 HarmonyOS 原生 Canvas + ArkGraphics2D displaySync 30fps 帧同步驱动，彻底根治
+ *   .overlay() + animateTo(iterations: -1) 在父组件刷态时被中途打断锁死静止的问题；
+ * - 显式绑定 expectedFrameRateRange = { min: 0, max: 60, expected: 30 }，兼顾丝滑流动与 LTPO 功耗安全；
+ * - 切后台自动停帧、回前台自动续播，组件销毁完整释放 displaySync 与定时回退；
  * - 5 套深浅双标定多色方案（极光海韵 / 暮光星云 / 琥珀日落 / 翡翠流萤 / 樱落棱镜）× 5 种流体动效
- *   （双边游弋极光 / 同心水波涟漪 / 斜向焦散光带 / 潮汐呼吸光晕 / 双轨环绕追光）。
+ *   （双边游弋极光 / 同心水波涟漪 / 斜向焦散扫光 / 液态极光波浪 / 双轨环绕追光）+ 旋转棱彩流光描边。
  */
 
 export const AI_FLOW_PALETTE_COUNT: number = 5;
@@ -12,35 +16,151 @@ export const AI_FLOW_VARIANT_COUNT: number = AI_FLOW_PALETTE_COUNT * AI_FLOW_MOT
 
 const GLOW_FRAME_RATE: ExpectedFrameRateRange = { min: 0, max: 60, expected: 30 };
 
+interface Rgb {
+  r: number;
+  g: number;
+  b: number;
+}
+
 interface GlowPalette {
-  c1: string;
-  c2: string;
-  c3: string;
+  c1: Rgb;
+  c2: Rgb;
+  c3: Rgb;
+}
+
+interface Point2D {
+  x: number;
+  y: number;
 }
 
 const DARK_PALETTES: GlowPalette[] = [
-  { c1: '4E8BFF', c2: '22D3EE', c3: '818CF8' }, // 0: 极光海韵
-  { c1: 'A78BFA', c2: 'F472B6', c3: '6366F1' }, // 1: 暮光星云
-  { c1: 'FB923C', c2: 'FBBF24', c3: 'FB7185' }, // 2: 琥珀日落
-  { c1: '34D399', c2: '2DD4BF', c3: '60A5FA' }, // 3: 翡翠流萤
-  { c1: 'FB7185', c2: 'C084FC', c3: '38BDF8' }  // 4: 樱落棱镜
+  // 0: 极光海韵
+  { c1: { r: 78, g: 139, b: 255 }, c2: { r: 34, g: 211, b: 238 }, c3: { r: 129, g: 140, b: 248 } },
+  // 1: 暮光星云
+  { c1: { r: 167, g: 139, b: 250 }, c2: { r: 244, g: 114, b: 182 }, c3: { r: 110, g: 125, b: 255 } },
+  // 2: 琥珀日落
+  { c1: { r: 251, g: 146, b: 60 }, c2: { r: 251, g: 191, b: 36 }, c3: { r: 251, g: 113, b: 133 } },
+  // 3: 翡翠流萤
+  { c1: { r: 52, g: 211, b: 153 }, c2: { r: 45, g: 212, b: 191 }, c3: { r: 96, g: 165, b: 250 } },
+  // 4: 樱落棱镜
+  { c1: { r: 251, g: 113, b: 133 }, c2: { r: 192, g: 132, b: 252 }, c3: { r: 56, g: 189, b: 248 } }
 ];
 
 const LIGHT_PALETTES: GlowPalette[] = [
-  { c1: '2563EB', c2: '0891B2', c3: '4F46E5' }, // 0: 极光海韵
-  { c1: '7C3AED', c2: 'DB2777', c3: '4F46E5' }, // 1: 暮光星云
-  { c1: 'EA580C', c2: 'D97706', c3: 'E11D48' }, // 2: 琥珀日落
-  { c1: '059669', c2: '0D9488', c3: '2563EB' }, // 3: 翡翠流萤
-  { c1: 'E11D48', c2: '9333EA', c3: '0284C7' }  // 4: 樱落棱镜
+  // 0: 极光海韵
+  { c1: { r: 37, g: 99, b: 235 }, c2: { r: 6, g: 182, b: 212 }, c3: { r: 79, g: 70, b: 229 } },
+  // 1: 暮光星云
+  { c1: { r: 124, g: 58, b: 237 }, c2: { r: 219, g: 39, b: 119 }, c3: { r: 79, g: 70, b: 229 } },
+  // 2: 琥珀日落
+  { c1: { r: 234, g: 88, b: 12 }, c2: { r: 217, g: 119, b: 6 }, c3: { r: 225, g: 29, b: 72 } },
+  // 3: 翡翠流萤
+  { c1: { r: 5, g: 150, b: 105 }, c2: { r: 13, g: 148, b: 136 }, c3: { r: 37, g: 99, b: 235 } },
+  // 4: 樱落棱镜
+  { c1: { r: 225, g: 29, b: 72 }, c2: { r: 147, g: 51, b: 234 }, c3: { r: 2, g: 132, b: 199 } }
 ];
 
-function argb(alphaHex: string, rgbHex: string): string {
-  return '#' + alphaHex + rgbHex;
+function rgba(c: Rgb, a: number): string {
+  const clamped: number = a < 0 ? 0 : (a > 1 ? 1 : a);
+  return 'rgba(' + String(c.r) + ',' + String(c.g) + ',' + String(c.b) + ',' + clamped.toFixed(3) + ')';
 }
 
 function paletteOf(idx: number, dark: boolean): GlowPalette {
   const safe: number = ((idx % AI_FLOW_PALETTE_COUNT) + AI_FLOW_PALETTE_COUNT) % AI_FLOW_PALETTE_COUNT;
   return dark ? DARK_PALETTES[safe] : LIGHT_PALETTES[safe];
+}
+
+function traceRoundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  const rr: number = Math.max(0, Math.min(r, w * 0.5, h * 0.5));
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.lineTo(x + w - rr, y);
+  ctx.arcTo(x + w, y, x + w, y + rr, rr);
+  ctx.lineTo(x + w, y + h - rr);
+  ctx.arcTo(x + w, y + h, x + w - rr, y + h, rr);
+  ctx.lineTo(x + rr, y + h);
+  ctx.arcTo(x, y + h, x, y + h - rr, rr);
+  ctx.lineTo(x, y + rr);
+  ctx.arcTo(x, y, x + rr, y, rr);
+  ctx.closePath();
+}
+
+/** 沿圆角矩形内周界按归一化弧长 u ∈ [0, 1) 采样坐标，供双轨环绕追光使用。 */
+function sampleRoundedPerimeter(uRaw: number, w: number, h: number, r: number, inset: number): Point2D {
+  const x0: number = inset;
+  const y0: number = inset;
+  const bw: number = Math.max(4, w - inset * 2);
+  const bh: number = Math.max(4, h - inset * 2);
+  const rr: number = Math.max(2, Math.min(r - inset * 0.5, bw * 0.5, bh * 0.5));
+  const topLen: number = Math.max(0, bw - rr * 2);
+  const sideLen: number = Math.max(0, bh - rr * 2);
+  const arcLen: number = Math.PI * 0.5 * rr;
+  const total: number = (topLen + sideLen) * 2 + arcLen * 4;
+  let u: number = uRaw % 1;
+  if (u < 0) u += 1;
+  let d: number = u * total;
+
+  // 上边
+  if (d <= topLen) {
+    return { x: x0 + rr + d, y: y0 };
+  }
+  d -= topLen;
+  // 右上圆弧
+  if (d <= arcLen) {
+    const a: number = -Math.PI * 0.5 + (d / arcLen) * (Math.PI * 0.5);
+    return { x: x0 + bw - rr + Math.cos(a) * rr, y: y0 + rr + Math.sin(a) * rr };
+  }
+  d -= arcLen;
+  // 右边
+  if (d <= sideLen) {
+    return { x: x0 + bw, y: y0 + rr + d };
+  }
+  d -= sideLen;
+  // 右下圆弧
+  if (d <= arcLen) {
+    const a: number = (d / arcLen) * (Math.PI * 0.5);
+    return { x: x0 + bw - rr + Math.cos(a) * rr, y: y0 + bh - rr + Math.sin(a) * rr };
+  }
+  d -= arcLen;
+  // 下边
+  if (d <= topLen) {
+    return { x: x0 + bw - rr - d, y: y0 + bh };
+  }
+  d -= topLen;
+  // 左下圆弧
+  if (d <= arcLen) {
+    const a: number = Math.PI * 0.5 + (d / arcLen) * (Math.PI * 0.5);
+    return { x: x0 + rr + Math.cos(a) * rr, y: y0 + bh - rr + Math.sin(a) * rr };
+  }
+  d -= arcLen;
+  // 左边
+  if (d <= sideLen) {
+    return { x: x0, y: y0 + bh - rr - d };
+  }
+  d -= sideLen;
+  // 左上圆弧
+  const a: number = Math.PI + (d / arcLen) * (Math.PI * 0.5);
+  return { x: x0 + rr + Math.cos(a) * rr, y: y0 + rr + Math.sin(a) * rr };
+}
+
+function drawSoftOrb(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rad: number,
+  cInner: Rgb,
+  cOuter: Rgb,
+  aInner: number,
+  aMid: number
+): void {
+  const safeR: number = rad > 4 ? rad : 4;
+  const g: CanvasGradient = ctx.createRadialGradient(cx, cy, 0, cx, cy, safeR);
+  g.addColorStop(0.0, rgba(cInner, aInner));
+  g.addColorStop(0.5, rgba(cOuter, aMid));
+  g.addColorStop(1.0, rgba(cOuter, 0));
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(cx, cy, safeR, 0, Math.PI * 2);
+  ctx.fill();
 }
 
 /** 在 0..24 的 25 种组合中为下一轮 AI 思考挑选不同配色且不同动效的新特效。 */
@@ -58,620 +178,46 @@ export function pickNextAiFlowVariant(prev: number): number {
   return nextP * AI_FLOW_MOTION_COUNT + nextM;
 }
 
-// ---------- 动效 0：双边游弋极光（纯数值 translate 交错流动） ----------
-@Component
-struct DualEdgeDriftFx {
-  @Prop paletteIdx: number = 0;
-  @Prop themeDark: boolean = true;
-  @State private driftAx: number = -115;
-  @State private driftBx: number = 115;
-  @State private driftAy: number = -18;
-  @State private driftBy: number = 18;
-  private started: boolean = false;
-  private timer: number = -1;
-
-  aboutToAppear(): void {
-    this.scheduleStart();
-  }
-
-  aboutToDisappear(): void {
-    if (this.timer >= 0) {
-      clearTimeout(this.timer);
-      this.timer = -1;
-    }
-    this.started = false;
-  }
-
-  private scheduleStart(): void {
-    if (this.started || this.timer >= 0) {
-      return;
-    }
-    this.timer = setTimeout(() => {
-      this.timer = -1;
-      if (this.started) {
-        return;
-      }
-      this.started = true;
-      try {
-        this.getUIContext().animateTo({
-          duration: 2800,
-          iterations: -1,
-          curve: Curve.EaseInOut,
-          playMode: PlayMode.Alternate,
-          expectedFrameRateRange: GLOW_FRAME_RATE
-        }, () => {
-          this.driftAx = 115;
-          this.driftBx = -115;
-          this.driftAy = 14;
-          this.driftBy = -14;
-        });
-      } catch (_e) {
-        this.started = false;
-      }
-    }, 48);
-  }
-
-  build() {
-    Stack({ alignContent: Alignment.Center }) {
-      // 柔和三色底层极光铺色
-      Row()
-        .width('100%')
-        .height('100%')
-        .linearGradient({
-          angle: 135,
-          colors: this.themeDark
-            ? [
-                [argb('34', paletteOf(this.paletteIdx, true).c1), 0.0],
-                [argb('18', paletteOf(this.paletteIdx, true).c2), 0.5],
-                [argb('32', paletteOf(this.paletteIdx, true).c3), 1.0]
-              ]
-            : [
-                [argb('2A', paletteOf(this.paletteIdx, false).c1), 0.0],
-                [argb('14', paletteOf(this.paletteIdx, false).c2), 0.5],
-                [argb('28', paletteOf(this.paletteIdx, false).c3), 1.0]
-              ]
-        })
-        .hitTestBehavior(HitTestMode.None)
-
-      // 游弋主光团 A（纯数值 translate 左右流动）
-      Row()
-        .width(220)
-        .height(148)
-        .translate({ x: this.driftAx, y: this.driftAy })
-        .radialGradient({
-          center: ['50%', '50%'],
-          radius: 110,
-          colors: this.themeDark
-            ? [
-                [argb('7C', paletteOf(this.paletteIdx, true).c1), 0.0],
-                [argb('3E', paletteOf(this.paletteIdx, true).c2), 0.52],
-                [argb('00', paletteOf(this.paletteIdx, true).c2), 1.0]
-              ]
-            : [
-                [argb('66', paletteOf(this.paletteIdx, false).c1), 0.0],
-                [argb('34', paletteOf(this.paletteIdx, false).c2), 0.52],
-                [argb('00', paletteOf(this.paletteIdx, false).c2), 1.0]
-              ]
-        })
-        .hitTestBehavior(HitTestMode.None)
-
-      // 逆向游弋光团 B
-      Row()
-        .width(220)
-        .height(148)
-        .translate({ x: this.driftBx, y: this.driftBy })
-        .radialGradient({
-          center: ['50%', '50%'],
-          radius: 110,
-          colors: this.themeDark
-            ? [
-                [argb('76', paletteOf(this.paletteIdx, true).c2), 0.0],
-                [argb('3C', paletteOf(this.paletteIdx, true).c3), 0.52],
-                [argb('00', paletteOf(this.paletteIdx, true).c3), 1.0]
-              ]
-            : [
-                [argb('60', paletteOf(this.paletteIdx, false).c2), 0.0],
-                [argb('32', paletteOf(this.paletteIdx, false).c3), 0.52],
-                [argb('00', paletteOf(this.paletteIdx, false).c3), 1.0]
-              ]
-        })
-        .hitTestBehavior(HitTestMode.None)
-    }
-    .width('100%')
-    .height('100%')
-    .hitTestBehavior(HitTestMode.None)
-    .onAreaChange(() => {
-      this.scheduleStart();
-    })
-  }
-}
-
-// ---------- 动效 1：同心水波涟漪（三组错拍水环交叠扩散） ----------
-@Component
-struct RippleRing {
-  @Prop startDelayMs: number = 0;
-  @Prop offsetX: number = 0;
-  @Prop offsetY: number = 0;
-  @Prop paletteIdx: number = 0;
-  @Prop ringSlot: number = 0;
-  @Prop themeDark: boolean = true;
-
-  @State private ringScale: number = 0.28;
-  @State private ringOp: number = 0.82;
-  private started: boolean = false;
-  private timer: number = -1;
-
-  aboutToAppear(): void {
-    this.scheduleStart();
-  }
-
-  aboutToDisappear(): void {
-    if (this.timer >= 0) {
-      clearTimeout(this.timer);
-      this.timer = -1;
-    }
-    this.started = false;
-  }
-
-  private scheduleStart(): void {
-    if (this.started || this.timer >= 0) {
-      return;
-    }
-    this.timer = setTimeout(() => {
-      this.timer = -1;
-      if (this.started) {
-        return;
-      }
-      this.started = true;
-      try {
-        this.getUIContext().animateTo({
-          duration: 2400,
-          iterations: -1,
-          curve: Curve.EaseOut,
-          playMode: PlayMode.Normal,
-          expectedFrameRateRange: GLOW_FRAME_RATE
-        }, () => {
-          this.ringScale = 2.35;
-          this.ringOp = 0;
-        });
-      } catch (_e) {
-        this.started = false;
-      }
-    }, this.startDelayMs + 48);
-  }
-
-  private primaryHex(): string {
-    const p: GlowPalette = paletteOf(this.paletteIdx, this.themeDark);
-    if (this.ringSlot === 1) return p.c2;
-    if (this.ringSlot === 2) return p.c3;
-    return p.c1;
-  }
-
-  private secondaryHex(): string {
-    const p: GlowPalette = paletteOf(this.paletteIdx, this.themeDark);
-    if (this.ringSlot === 1) return p.c3;
-    if (this.ringSlot === 2) return p.c1;
-    return p.c2;
-  }
-
-  build() {
-    Row()
-      .width(176)
-      .height(176)
-      .borderRadius(88)
-      .translate({ x: this.offsetX, y: this.offsetY })
-      .scale({ x: this.ringScale, y: this.ringScale })
-      .opacity(this.ringOp)
-      .radialGradient({
-        center: ['50%', '50%'],
-        radius: 88,
-        colors: this.themeDark
-          ? [
-              [argb('00', this.primaryHex()), 0.0],
-              [argb('00', this.primaryHex()), 0.44],
-              [argb('4C', this.primaryHex()), 0.68],
-              [argb('82', this.secondaryHex()), 0.84],
-              [argb('00', this.secondaryHex()), 1.0]
-            ]
-          : [
-              [argb('00', this.primaryHex()), 0.0],
-              [argb('00', this.primaryHex()), 0.44],
-              [argb('40', this.primaryHex()), 0.68],
-              [argb('6E', this.secondaryHex()), 0.84],
-              [argb('00', this.secondaryHex()), 1.0]
-            ]
-      })
-      .hitTestBehavior(HitTestMode.None)
-      .onAreaChange(() => {
-        this.scheduleStart();
-      })
-  }
-}
-
-@Component
-struct ConcentricRippleFx {
-  @Prop paletteIdx: number = 0;
-  @Prop themeDark: boolean = true;
-
-  build() {
-    Stack({ alignContent: Alignment.Center }) {
-      Row()
-        .width('100%')
-        .height('100%')
-        .radialGradient({
-          center: ['50%', '50%'],
-          radius: 180,
-          colors: this.themeDark
-            ? [
-                [argb('32', paletteOf(this.paletteIdx, true).c1), 0.0],
-                [argb('1C', paletteOf(this.paletteIdx, true).c2), 0.5],
-                [argb('00', paletteOf(this.paletteIdx, true).c3), 1.0]
-              ]
-            : [
-                [argb('28', paletteOf(this.paletteIdx, false).c1), 0.0],
-                [argb('18', paletteOf(this.paletteIdx, false).c2), 0.5],
-                [argb('00', paletteOf(this.paletteIdx, false).c3), 1.0]
-              ]
-        })
-        .hitTestBehavior(HitTestMode.None)
-
-      RippleRing({ startDelayMs: 0, offsetX: -54, offsetY: 6, paletteIdx: this.paletteIdx, ringSlot: 0, themeDark: this.themeDark })
-      RippleRing({ startDelayMs: 780, offsetX: 54, offsetY: -6, paletteIdx: this.paletteIdx, ringSlot: 1, themeDark: this.themeDark })
-      RippleRing({ startDelayMs: 1560, offsetX: 0, offsetY: 0, paletteIdx: this.paletteIdx, ringSlot: 2, themeDark: this.themeDark })
-    }
-    .width('100%')
-    .height('100%')
-    .hitTestBehavior(HitTestMode.None)
-  }
-}
-
-// ---------- 动效 2：斜向焦散流光带（双条错向扫光） ----------
-@Component
-struct DiagonalCausticFx {
-  @Prop paletteIdx: number = 0;
-  @Prop themeDark: boolean = true;
-  @State private glideA: number = -210;
-  @State private glideB: number = 210;
-  private started: boolean = false;
-  private timer: number = -1;
-
-  aboutToAppear(): void {
-    this.scheduleStart();
-  }
-
-  aboutToDisappear(): void {
-    if (this.timer >= 0) {
-      clearTimeout(this.timer);
-      this.timer = -1;
-    }
-    this.started = false;
-  }
-
-  private scheduleStart(): void {
-    if (this.started || this.timer >= 0) {
-      return;
-    }
-    this.timer = setTimeout(() => {
-      this.timer = -1;
-      if (this.started) {
-        return;
-      }
-      this.started = true;
-      try {
-        this.getUIContext().animateTo({
-          duration: 2500,
-          iterations: -1,
-          curve: Curve.EaseInOut,
-          playMode: PlayMode.Alternate,
-          expectedFrameRateRange: GLOW_FRAME_RATE
-        }, () => {
-          this.glideA = 210;
-          this.glideB = -210;
-        });
-      } catch (_e) {
-        this.started = false;
-      }
-    }, 48);
-  }
-
-  build() {
-    Stack({ alignContent: Alignment.Center }) {
-      Row()
-        .width('100%')
-        .height('100%')
-        .linearGradient({
-          angle: 90,
-          colors: this.themeDark
-            ? [
-                [argb('20', paletteOf(this.paletteIdx, true).c1), 0.0],
-                [argb('10', paletteOf(this.paletteIdx, true).c2), 0.5],
-                [argb('20', paletteOf(this.paletteIdx, true).c3), 1.0]
-              ]
-            : [
-                [argb('1C', paletteOf(this.paletteIdx, false).c1), 0.0],
-                [argb('0E', paletteOf(this.paletteIdx, false).c2), 0.5],
-                [argb('1C', paletteOf(this.paletteIdx, false).c3), 1.0]
-              ]
-        })
-        .hitTestBehavior(HitTestMode.None)
-
-      Row()
-        .width(210)
-        .height(220)
-        .translate({ x: this.glideA, y: 0 })
-        .rotate({ angle: 20 })
-        .linearGradient({
-          angle: 110,
-          colors: this.themeDark
-            ? [
-                [argb('00', paletteOf(this.paletteIdx, true).c1), 0.0],
-                [argb('42', paletteOf(this.paletteIdx, true).c1), 0.28],
-                [argb('7C', paletteOf(this.paletteIdx, true).c2), 0.52],
-                [argb('3E', paletteOf(this.paletteIdx, true).c3), 0.76],
-                [argb('00', paletteOf(this.paletteIdx, true).c3), 1.0]
-              ]
-            : [
-                [argb('00', paletteOf(this.paletteIdx, false).c1), 0.0],
-                [argb('36', paletteOf(this.paletteIdx, false).c1), 0.28],
-                [argb('68', paletteOf(this.paletteIdx, false).c2), 0.52],
-                [argb('34', paletteOf(this.paletteIdx, false).c3), 0.76],
-                [argb('00', paletteOf(this.paletteIdx, false).c3), 1.0]
-              ]
-        })
-        .hitTestBehavior(HitTestMode.None)
-
-      Row()
-        .width(156)
-        .height(220)
-        .translate({ x: this.glideB, y: 0 })
-        .rotate({ angle: -18 })
-        .linearGradient({
-          angle: 80,
-          colors: this.themeDark
-            ? [
-                [argb('00', paletteOf(this.paletteIdx, true).c3), 0.0],
-                [argb('54', paletteOf(this.paletteIdx, true).c3), 0.5],
-                [argb('00', paletteOf(this.paletteIdx, true).c1), 1.0]
-              ]
-            : [
-                [argb('00', paletteOf(this.paletteIdx, false).c3), 0.0],
-                [argb('46', paletteOf(this.paletteIdx, false).c3), 0.5],
-                [argb('00', paletteOf(this.paletteIdx, false).c1), 1.0]
-              ]
-        })
-        .hitTestBehavior(HitTestMode.None)
-    }
-    .width('100%')
-    .height('100%')
-    .hitTestBehavior(HitTestMode.None)
-    .onAreaChange(() => {
-      this.scheduleStart();
-    })
-  }
-}
-
-// ---------- 动效 3：潮汐呼吸光晕（三源错拍液态起伏呼吸） ----------
-@Component
-struct TidalBreathNode {
-  @Prop delayMs: number = 0;
-  @Prop offsetX: number = 0;
-  @Prop offsetY: number = 0;
-  @Prop colorHex: string = '4E8BFF';
-  @Prop themeDark: boolean = true;
-  @State private op: number = 0.28;
-  @State private sc: number = 0.80;
-  private started: boolean = false;
-  private timer: number = -1;
-
-  aboutToAppear(): void {
-    this.scheduleStart();
-  }
-
-  aboutToDisappear(): void {
-    if (this.timer >= 0) {
-      clearTimeout(this.timer);
-      this.timer = -1;
-    }
-    this.started = false;
-  }
-
-  private scheduleStart(): void {
-    if (this.started || this.timer >= 0) {
-      return;
-    }
-    this.timer = setTimeout(() => {
-      this.timer = -1;
-      if (this.started) {
-        return;
-      }
-      this.started = true;
-      try {
-        this.getUIContext().animateTo({
-          duration: 1900,
-          iterations: -1,
-          curve: Curve.EaseInOut,
-          playMode: PlayMode.Alternate,
-          expectedFrameRateRange: GLOW_FRAME_RATE
-        }, () => {
-          this.op = this.themeDark ? 0.92 : 0.78;
-          this.sc = 1.32;
-        });
-      } catch (_e) {
-        this.started = false;
-      }
-    }, this.delayMs + 48);
-  }
-
-  build() {
-    Row()
-      .width(204)
-      .height(146)
-      .translate({ x: this.offsetX, y: this.offsetY })
-      .scale({ x: this.sc, y: this.sc })
-      .opacity(this.op)
-      .radialGradient({
-        center: ['50%', '50%'],
-        radius: 102,
-        colors: [
-          [argb('84', this.colorHex), 0.0],
-          [argb('3E', this.colorHex), 0.52],
-          [argb('00', this.colorHex), 1.0]
-        ]
-      })
-      .hitTestBehavior(HitTestMode.None)
-      .onAreaChange(() => {
-        this.scheduleStart();
-      })
-  }
-}
-
-@Component
-struct TidalBreathingFx {
-  @Prop paletteIdx: number = 0;
-  @Prop themeDark: boolean = true;
-
-  build() {
-    Stack({ alignContent: Alignment.Center }) {
-      TidalBreathNode({
-        delayMs: 0,
-        offsetX: -102,
-        offsetY: -4,
-        colorHex: paletteOf(this.paletteIdx, this.themeDark).c1,
-        themeDark: this.themeDark
-      })
-      TidalBreathNode({
-        delayMs: 620,
-        offsetX: 0,
-        offsetY: 6,
-        colorHex: paletteOf(this.paletteIdx, this.themeDark).c2,
-        themeDark: this.themeDark
-      })
-      TidalBreathNode({
-        delayMs: 1240,
-        offsetX: 102,
-        offsetY: -4,
-        colorHex: paletteOf(this.paletteIdx, this.themeDark).c3,
-        themeDark: this.themeDark
-      })
-    }
-    .width('100%')
-    .height('100%')
-    .hitTestBehavior(HitTestMode.None)
-  }
-}
-
-// ---------- 动效 4：双轨环绕追光（双色彗星沿周界持续旋转追逐） ----------
-@Component
-struct DualOrbitChaseFx {
-  @Prop paletteIdx: number = 0;
-  @Prop themeDark: boolean = true;
-  @State private angleDeg: number = 0;
-  private started: boolean = false;
-  private timer: number = -1;
-
-  aboutToAppear(): void {
-    this.scheduleStart();
-  }
-
-  aboutToDisappear(): void {
-    if (this.timer >= 0) {
-      clearTimeout(this.timer);
-      this.timer = -1;
-    }
-    this.started = false;
-  }
-
-  private scheduleStart(): void {
-    if (this.started || this.timer >= 0) {
-      return;
-    }
-    this.timer = setTimeout(() => {
-      this.timer = -1;
-      if (this.started) {
-        return;
-      }
-      this.started = true;
-      try {
-        this.getUIContext().animateTo({
-          duration: 3200,
-          iterations: -1,
-          curve: Curve.Linear,
-          playMode: PlayMode.Normal,
-          expectedFrameRateRange: GLOW_FRAME_RATE
-        }, () => {
-          this.angleDeg = 360;
-        });
-      } catch (_e) {
-        this.started = false;
-      }
-    }, 48);
-  }
-
-  build() {
-    Stack({ alignContent: Alignment.Center }) {
-      Stack({ alignContent: Alignment.Center }) {
-        Row()
-          .width(200)
-          .height(200)
-          .translate({ x: -92, y: -56 })
-          .radialGradient({
-            center: ['50%', '50%'],
-            radius: 100,
-            colors: this.themeDark
-              ? [
-                  [argb('82', paletteOf(this.paletteIdx, true).c1), 0.0],
-                  [argb('3A', paletteOf(this.paletteIdx, true).c2), 0.54],
-                  [argb('00', paletteOf(this.paletteIdx, true).c2), 1.0]
-                ]
-              : [
-                  [argb('6A', paletteOf(this.paletteIdx, false).c1), 0.0],
-                  [argb('32', paletteOf(this.paletteIdx, false).c2), 0.54],
-                  [argb('00', paletteOf(this.paletteIdx, false).c2), 1.0]
-                ]
-          })
-          .hitTestBehavior(HitTestMode.None)
-
-        Row()
-          .width(200)
-          .height(200)
-          .translate({ x: 92, y: 56 })
-          .radialGradient({
-            center: ['50%', '50%'],
-            radius: 100,
-            colors: this.themeDark
-              ? [
-                  [argb('7E', paletteOf(this.paletteIdx, true).c3), 0.0],
-                  [argb('38', paletteOf(this.paletteIdx, true).c2), 0.54],
-                  [argb('00', paletteOf(this.paletteIdx, true).c2), 1.0]
-                ]
-              : [
-                  [argb('66', paletteOf(this.paletteIdx, false).c3), 0.0],
-                  [argb('30', paletteOf(this.paletteIdx, false).c2), 0.54],
-                  [argb('00', paletteOf(this.paletteIdx, false).c2), 1.0]
-                ]
-          })
-          .hitTestBehavior(HitTestMode.None)
-      }
-      .width(380)
-      .height(380)
-      .rotate({ angle: this.angleDeg })
-      .hitTestBehavior(HitTestMode.None)
-    }
-    .width('100%')
-    .height('100%')
-    .hitTestBehavior(HitTestMode.None)
-    .onAreaChange(() => {
-      this.scheduleStart();
-    })
-  }
-}
-
 @Component
 export struct AiFlowGlow {
   @Prop radius: number = 18;
-  @Prop glowOpacity: number = 0.86;
+  @Prop glowOpacity: number = 0.92;
   @Prop variant: number = 0;
+  @Prop boxH: number = 104;
   @StorageLink('themeDark') themeDark: boolean = true;
+  @StorageLink('appFg') @Watch('onFgChange') appFg: boolean = true;
+
+  private settings: RenderingContextSettings = new RenderingContextSettings(true);
+  private canvasCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings);
+  private canvasReady: boolean = false;
+  private alive: boolean = false;
+  private startMs: number = 0;
+  private ds: displaySync.DisplaySync | null = null;
+  private fallbackTimer: number = -1;
+  private lastDrawMs: number = 0;
+  private frameCb: ((info: displaySync.IntervalInfo) => void) | null = null;
+
+  aboutToAppear(): void {
+    this.alive = true;
+    this.startMs = Date.now();
+  }
+
+  aboutToDisappear(): void {
+    this.alive = false;
+    this.canvasReady = false;
+    this.stopLoop();
+  }
+
+  private onFgChange(): void {
+    if (!this.alive || !this.canvasReady) {
+      return;
+    }
+    if (this.appFg) {
+      this.startLoop();
+    } else {
+      this.stopLoop();
+    }
+  }
 
   private paletteIdx(): number {
     const safe: number = ((Math.floor(this.variant) % AI_FLOW_VARIANT_COUNT) + AI_FLOW_VARIANT_COUNT) % AI_FLOW_VARIANT_COUNT;
@@ -683,36 +229,355 @@ export struct AiFlowGlow {
     return safe % AI_FLOW_MOTION_COUNT;
   }
 
-  build() {
-    Stack() {
-      if (this.motionIdx() === 0) {
-        DualEdgeDriftFx({ paletteIdx: this.paletteIdx(), themeDark: this.themeDark })
-      } else if (this.motionIdx() === 1) {
-        ConcentricRippleFx({ paletteIdx: this.paletteIdx(), themeDark: this.themeDark })
-      } else if (this.motionIdx() === 2) {
-        DiagonalCausticFx({ paletteIdx: this.paletteIdx(), themeDark: this.themeDark })
-      } else if (this.motionIdx() === 3) {
-        TidalBreathingFx({ paletteIdx: this.paletteIdx(), themeDark: this.themeDark })
-      } else {
-        DualOrbitChaseFx({ paletteIdx: this.paletteIdx(), themeDark: this.themeDark })
-      }
-
-      // 统一柔和棱彩描边（确保进入思考首帧即有清晰细腻的色系边界反馈）
-      Row()
-        .width('100%')
-        .height('100%')
-        .borderRadius(this.radius)
-        .border({
-          width: 1.2,
-          color: argb(this.themeDark ? '6E' : '58', paletteOf(this.paletteIdx(), this.themeDark).c1)
-        })
-        .hitTestBehavior(HitTestMode.None)
+  private startLoop(): void {
+    if (!this.alive || !this.canvasReady || !this.appFg) {
+      return;
     }
-    .width('100%')
-    .height('100%')
-    .borderRadius(this.radius)
-    .clip(true)
-    .opacity(this.glowOpacity)
-    .hitTestBehavior(HitTestMode.None)
+    if (this.ds !== null || this.fallbackTimer >= 0) {
+      return;
+    }
+    // 立即绘制首帧，确保挂载瞬间可见
+    this.renderNow();
+    try {
+      const sync: displaySync.DisplaySync = displaySync.create();
+      sync.setExpectedFrameRateRange(GLOW_FRAME_RATE);
+      const cb = (_info: displaySync.IntervalInfo): void => {
+        if (!this.alive || !this.canvasReady || !this.appFg) {
+          return;
+        }
+        const now: number = Date.now();
+        // 保险限频 <= 33fps，防止高刷屏过度绘制
+        if (now - this.lastDrawMs < 28) {
+          return;
+        }
+        this.renderNow();
+      };
+      this.frameCb = cb;
+      sync.on('frame', cb);
+      sync.start();
+      this.ds = sync;
+      return;
+    } catch (_e) {
+      this.ds = null;
+      this.frameCb = null;
+    }
+    this.fallbackTimer = setInterval(() => {
+      if (this.alive && this.canvasReady && this.appFg) {
+        this.renderNow();
+      }
+    }, 33);
+  }
+
+  private stopLoop(): void {
+    if (this.ds !== null) {
+      try {
+        if (this.frameCb !== null) {
+          this.ds.off('frame', this.frameCb);
+        } else {
+          this.ds.off('frame');
+        }
+      } catch (_e) {}
+      try {
+        this.ds.stop();
+      } catch (_e2) {}
+      this.ds = null;
+      this.frameCb = null;
+    }
+    if (this.fallbackTimer >= 0) {
+      clearInterval(this.fallbackTimer);
+      this.fallbackTimer = -1;
+    }
+  }
+
+  private renderNow(): void {
+    const ctx: CanvasRenderingContext2D = this.canvasCtx;
+    const w: number = ctx.width;
+    const h: number = ctx.height;
+    if (w <= 4 || h <= 4) {
+      return;
+    }
+    const now: number = Date.now();
+    this.lastDrawMs = now;
+    const t: number = (now - this.startMs) * 0.001;
+    const dark: boolean = this.themeDark;
+    const p: GlowPalette = paletteOf(this.paletteIdx(), dark);
+    const motion: number = this.motionIdx();
+    const r: number = this.radius;
+
+    ctx.save();
+    ctx.clearRect(0, 0, w, h);
+    traceRoundedRect(ctx, 0, 0, w, h, r);
+    ctx.clip();
+
+    if (motion === 0) {
+      this.drawDualEdgeAurora(ctx, w, h, t, p, dark);
+    } else if (motion === 1) {
+      this.drawConcentricRipples(ctx, w, h, t, p, dark);
+    } else if (motion === 2) {
+      this.drawDiagonalCaustic(ctx, w, h, t, p, dark);
+    } else if (motion === 3) {
+      this.drawLiquidWaves(ctx, w, h, t, p, dark);
+    } else {
+      this.drawPerimeterCometChase(ctx, w, h, r, t, p, dark);
+    }
+
+    // 统一动态旋转棱彩描边（五套动效均带柔和流动边界高光）
+    this.drawFlowingPrismBorder(ctx, w, h, r, t, p, dark);
+    ctx.restore();
+  }
+
+  // 动效 0：双边游弋极光（三源利萨如轨道交融流光）
+  private drawDualEdgeAurora(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    t: number,
+    p: GlowPalette,
+    dark: boolean
+  ): void {
+    const aScale: number = dark ? 1.0 : 0.86;
+    const sweep: number = Math.sin(t * 0.9) * w * 0.25;
+    const bg: CanvasGradient = ctx.createLinearGradient(sweep, 0, w + sweep, h);
+    bg.addColorStop(0.0, rgba(p.c1, 0.22 * aScale));
+    bg.addColorStop(0.5, rgba(p.c2, 0.10 * aScale));
+    bg.addColorStop(1.0, rgba(p.c3, 0.22 * aScale));
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    const orbR: number = Math.max(w * 0.42, h * 1.15);
+    const x1: number = w * (0.5 + 0.44 * Math.sin(t * 1.35));
+    const y1: number = h * (0.48 + 0.34 * Math.cos(t * 0.95));
+    drawSoftOrb(ctx, x1, y1, orbR, p.c1, p.c2, 0.56 * aScale, 0.26 * aScale);
+
+    const x2: number = w * (0.5 - 0.44 * Math.sin(t * 1.15 + 1.4));
+    const y2: number = h * (0.52 + 0.34 * Math.sin(t * 0.85 + 0.7));
+    drawSoftOrb(ctx, x2, y2, orbR * 0.96, p.c2, p.c3, 0.54 * aScale, 0.24 * aScale);
+
+    const x3: number = w * (0.5 + 0.36 * Math.cos(t * 1.55 + 2.3));
+    const y3: number = h * (0.5 + 0.38 * Math.sin(t * 1.1 + 1.9));
+    drawSoftOrb(ctx, x3, y3, orbR * 0.82, p.c3, p.c1, 0.46 * aScale, 0.20 * aScale);
+  }
+
+  // 动效 1：同心水波涟漪（三组错拍多色发光水环持续向外荡漾）
+  private drawConcentricRipples(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    t: number,
+    p: GlowPalette,
+    dark: boolean
+  ): void {
+    const aScale: number = dark ? 1.0 : 0.88;
+    const pulse: number = 0.5 + 0.5 * Math.sin(t * 2.2);
+    drawSoftOrb(ctx, w * 0.5, h * 0.5, Math.max(w * 0.55, h * 1.1), p.c1, p.c3, (0.20 + 0.12 * pulse) * aScale, 0.08 * aScale);
+
+    const maxR: number = Math.max(w * 0.62, h * 1.35);
+    const centersX: number[] = [w * 0.28, w * 0.72, w * 0.50];
+    const centersY: number[] = [h * 0.56, h * 0.44, h * 0.50];
+    const colors: Rgb[] = [p.c1, p.c2, p.c3];
+
+    for (let i = 0; i < 3; i++) {
+      const phase: number = ((t * 0.52) + i / 3) % 1;
+      const rad: number = 14 + phase * maxR;
+      const env: number = Math.sin(phase * Math.PI);
+      const innerR: number = Math.max(0, rad - 34);
+      const cx: number = centersX[i] + Math.sin(t * 0.9 + i * 2) * 18;
+      const cy: number = centersY[i] + Math.cos(t * 0.8 + i) * 8;
+      const g: CanvasGradient = ctx.createRadialGradient(cx, cy, innerR, cx, cy, rad);
+      const cA: Rgb = colors[i];
+      const cB: Rgb = colors[(i + 1) % 3];
+      g.addColorStop(0.0, rgba(cA, 0));
+      g.addColorStop(0.55, rgba(cA, 0.46 * env * aScale));
+      g.addColorStop(0.84, rgba(cB, 0.64 * env * aScale));
+      g.addColorStop(1.0, rgba(cB, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // 动效 2：斜向焦散流光带（双条错向高速棱镜光带斜扫）
+  private drawDiagonalCaustic(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    t: number,
+    p: GlowPalette,
+    dark: boolean
+  ): void {
+    const aScale: number = dark ? 1.0 : 0.88;
+    const bg: CanvasGradient = ctx.createLinearGradient(0, 0, w, 0);
+    bg.addColorStop(0.0, rgba(p.c1, 0.16 * aScale));
+    bg.addColorStop(0.5, rgba(p.c2, 0.08 * aScale));
+    bg.addColorStop(1.0, rgba(p.c3, 0.16 * aScale));
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    // 主斜扫光带（从左向右循环扫过）
+    const p1: number = (t * 0.46) % 1;
+    const x1: number = -w * 0.35 + p1 * w * 1.7;
+    const bw1: number = w * 0.46;
+    ctx.save();
+    ctx.translate(x1, h * 0.5);
+    ctx.rotate(0.34);
+    const g1: CanvasGradient = ctx.createLinearGradient(-bw1 * 0.5, 0, bw1 * 0.5, 0);
+    g1.addColorStop(0.0, rgba(p.c1, 0));
+    g1.addColorStop(0.32, rgba(p.c1, 0.34 * aScale));
+    g1.addColorStop(0.52, rgba(p.c2, 0.62 * aScale));
+    g1.addColorStop(0.74, rgba(p.c3, 0.32 * aScale));
+    g1.addColorStop(1.0, rgba(p.c3, 0));
+    ctx.fillStyle = g1;
+    ctx.fillRect(-bw1 * 0.5, -h * 1.4, bw1, h * 2.8);
+    ctx.restore();
+
+    // 反向副扫光带（来回摇曳交错）
+    const x2: number = w * (0.5 - 0.52 * Math.sin(t * 1.25));
+    const bw2: number = w * 0.36;
+    ctx.save();
+    ctx.translate(x2, h * 0.5);
+    ctx.rotate(-0.30);
+    const g2: CanvasGradient = ctx.createLinearGradient(-bw2 * 0.5, 0, bw2 * 0.5, 0);
+    g2.addColorStop(0.0, rgba(p.c3, 0));
+    g2.addColorStop(0.5, rgba(p.c3, 0.48 * aScale));
+    g2.addColorStop(1.0, rgba(p.c1, 0));
+    ctx.fillStyle = g2;
+    ctx.fillRect(-bw2 * 0.5, -h * 1.4, bw2, h * 2.8);
+    ctx.restore();
+  }
+
+  // 动效 3：液态极光波浪（多层相位错落绸缎波纹起伏流动）
+  private drawLiquidWaves(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    t: number,
+    p: GlowPalette,
+    dark: boolean
+  ): void {
+    const aScale: number = dark ? 1.0 : 0.88;
+    const cols: Rgb[] = [p.c1, p.c2, p.c3];
+    const speeds: number[] = [2.2, -1.75, 2.8];
+    const amps: number[] = [h * 0.20, h * 0.17, h * 0.14];
+    const baseYs: number[] = [h * 0.52, h * 0.44, h * 0.60];
+    const freqs: number[] = [0.017, 0.022, 0.014];
+
+    for (let layer = 0; layer < 3; layer++) {
+      const cA: Rgb = cols[layer];
+      const cB: Rgb = cols[(layer + 1) % 3];
+      const grad: CanvasGradient = ctx.createLinearGradient(0, 0, w, h);
+      grad.addColorStop(0.0, rgba(cA, 0.42 * aScale));
+      grad.addColorStop(0.5, rgba(cB, 0.34 * aScale));
+      grad.addColorStop(1.0, rgba(cA, 0.16 * aScale));
+      ctx.fillStyle = grad;
+
+      ctx.beginPath();
+      const steps: number = 24;
+      for (let i = 0; i <= steps; i++) {
+        const px: number = (i / steps) * w;
+        const py: number = baseYs[layer] +
+          Math.sin(px * freqs[layer] + t * speeds[layer] + layer * 1.8) * amps[layer] +
+          Math.cos(px * freqs[layer] * 0.55 - t * speeds[layer] * 0.7) * (amps[layer] * 0.45);
+        if (i === 0) {
+          ctx.moveTo(px, py);
+        } else {
+          ctx.lineTo(px, py);
+        }
+      }
+      ctx.lineTo(w, h);
+      ctx.lineTo(0, h);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // 顶部柔和漂移高光波晕
+    const hx: number = w * (0.5 + 0.40 * Math.cos(t * 1.4));
+    drawSoftOrb(ctx, hx, h * 0.12, w * 0.34, p.c2, p.c1, 0.40 * aScale, 0.14 * aScale);
+  }
+
+  // 动效 4：双轨环绕追光（双色发光彗星沿圆角框周界高速追逐环绕）
+  private drawPerimeterCometChase(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    r: number,
+    t: number,
+    p: GlowPalette,
+    dark: boolean
+  ): void {
+    const aScale: number = dark ? 1.0 : 0.90;
+    const uHead1: number = (t * 0.34) % 1;
+    const uHead2: number = (uHead1 + 0.5) % 1;
+
+    // 彗星尾迹（各 12 节递减柔光圆点沿周界紧贴内壁追逐）
+    const tailCount: number = 12;
+    for (let k = tailCount - 1; k >= 0; k--) {
+      const frac: number = 1 - k / tailCount;
+      const du: number = k * 0.018;
+      const pt1: Point2D = sampleRoundedPerimeter(uHead1 - du, w, h, r, 3);
+      const rad1: number = 16 + frac * 34;
+      drawSoftOrb(ctx, pt1.x, pt1.y, rad1, p.c1, p.c2, 0.34 * frac * aScale, 0.12 * frac * aScale);
+
+      const pt2: Point2D = sampleRoundedPerimeter(uHead2 - du, w, h, r, 3);
+      const rad2: number = 16 + frac * 34;
+      drawSoftOrb(ctx, pt2.x, pt2.y, rad2, p.c3, p.c2, 0.32 * frac * aScale, 0.11 * frac * aScale);
+    }
+
+    // 双彗星高亮头部 + 精准周界描边光弧
+    const h1: Point2D = sampleRoundedPerimeter(uHead1, w, h, r, 2);
+    const h2: Point2D = sampleRoundedPerimeter(uHead2, w, h, r, 2);
+    drawSoftOrb(ctx, h1.x, h1.y, 44, p.c2, p.c1, 0.62 * aScale, 0.24 * aScale);
+    drawSoftOrb(ctx, h2.x, h2.y, 44, p.c3, p.c2, 0.58 * aScale, 0.22 * aScale);
+  }
+
+  // 统一旋转棱彩边界高光（所有 25 组合共用）
+  private drawFlowingPrismBorder(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    r: number,
+    t: number,
+    p: GlowPalette,
+    dark: boolean
+  ): void {
+    const ang: number = t * 1.65;
+    const dx: number = Math.cos(ang) * w * 0.58;
+    const dy: number = Math.sin(ang) * h * 0.85;
+    const borderGrad: CanvasGradient = ctx.createLinearGradient(
+      w * 0.5 - dx,
+      h * 0.5 - dy,
+      w * 0.5 + dx,
+      h * 0.5 + dy
+    );
+    const hi: number = dark ? 0.86 : 0.74;
+    const mid: number = dark ? 0.52 : 0.42;
+    const lo: number = dark ? 0.18 : 0.14;
+    borderGrad.addColorStop(0.0, rgba(p.c1, hi));
+    borderGrad.addColorStop(0.35, rgba(p.c2, mid));
+    borderGrad.addColorStop(0.65, rgba(p.c3, hi));
+    borderGrad.addColorStop(1.0, rgba(p.c1, lo));
+
+    ctx.strokeStyle = borderGrad;
+    ctx.lineWidth = 2.0;
+    traceRoundedRect(ctx, 1, 1, w - 2, h - 2, Math.max(0, r - 1));
+    ctx.stroke();
+  }
+
+  build() {
+    Canvas(this.canvasCtx)
+      .width('100%')
+      .height(this.boxH > 0 ? this.boxH : 104)
+      .borderRadius(this.radius)
+      .opacity(this.glowOpacity)
+      .hitTestBehavior(HitTestMode.None)
+      .onReady(() => {
+        this.canvasReady = true;
+        this.startLoop();
+      })
+      .onAreaChange(() => {
+        if (this.canvasReady) {
+          this.renderNow();
+        }
+      })
   }
 }

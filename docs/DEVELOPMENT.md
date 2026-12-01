@@ -227,9 +227,9 @@
     - **现象**：旧版快照缓存容量偏小、无法查看或按单条对话删除缓存，且缺少大对话快速导航工具。
     - **根因与解法**：`Cache.ets` 扩容至 `KEEP = 300` 会话、`MAX_MSGS = 3000` 常规消息与 `MAX_FULL_MSGS = 12000` 完整离线缓存，并落盘 `title`/`backend`/`fullCached` 元数据；`StoragePage.ets` 新增「按会话管理缓存」展示每条对话的引擎、离线标记、消息数与体积并支持单条删除；`ChatPage.ets` 顶栏菜单新增「下载全部历史缓存」（自动向前分页拉满）与「消息地图」（`MessageMapSheet.ets`，必须挂载在独立 `0x0` `Row` 的 `.bindSheet` 锚点上防链式覆盖）。
 
-24. **`AiFlowGlow` 百分比字符串不可插值、`.overlay()` 漏触发 `onAppear` 与浅色不可见坑**
-    - **现象**：25 组合思考流光在部分变体下完全静止或不显示，浅色玻璃输入框上对比度过淡。
-    - **根因与解法**：ArkUI `animateTo` 无法在 `'52%'` 与 `'-8%'` 这类百分比字符串三元条件间插值，且挂在 `.overlay()` 内的子组件可能错过 `onAppear` 后的 `16ms` 动画窗口。`AiFlowGlow.ets` 全面改用纯数值 GPU 变换（`.translate({ x, y })`、`.scale`、`.rotate`、`.opacity`）并结合 `aboutToAppear()` + `.onAreaChange()` 幂等延迟 `48ms` 自启动；同步拉升浅/深色双层柔光透明度并叠加主题着色 `1.2vp` 柔光描边，确保 25 种组合首帧可见且持续顺滑流动；所有 `animateTo` 统一传入 `expectedFrameRateRange: { min: 0, max: 60, expected: 30 }`。
+24. **`.overlay(CustomBuilder)` + `animateTo(iterations: -1)` 导致思考流光被父状态刷新打断锁死静止坑**
+    - **现象**：将 `AiFlowGlow` 挂在输入框 `.overlay(this.composerGlowOverlay())` 内并使用 `animateTo({ iterations: -1 })` 驱动时，聊天页在思考期间高频刷态（`dotOn`、上下文百分比、任务步骤更新等）会导致父节点重算 `.overlay()` 并把子组件最终 `@State` 值重新推给 FrameNode，直接打断无限循环动画并永久锁死在终态（甚至 `opacity: 0` 消失，实测帧差 `0.0`）。
+    - **根因与解法**：彻底废除 `.overlay()` 与 `animateTo(iterations: -1)`，将 `AiFlowGlow.ets` 升级为原生 `Canvas` + `@kit.ArkGraphics2D` `displaySync` 帧同步渲染（显式绑定 `setExpectedFrameRateRange({ min: 0, max: 60, expected: 30 })`，切后台 `appFg === false` 自动 `stop()` 停帧、回前台续播），并在 `ChatPage.ets` 中作为输入框真实 `Stack` 底层节点挂载（高度由内容 `Column.onAreaChange` 同步至 `composerH`，绝不撑爆容器且文字锐利无遮挡）；5 套深浅双标定配色 × 5 种液态流体动效（双边游弋极光 / 同心水波涟漪 / 斜向焦散扫光 / 液态极光波浪 / 双轨环绕追光）+ 旋转棱彩流光描边均经多帧像素差实测连续流动。
 
 25. **思考跳动三点触发 LTPO 屏幕飙升 72Hz/90Hz 刷新率跃迁坑**
     - **现象**：对话思考期间 `TypingBubble` 每 `280ms` 切换亮起的三个圆点导致 LTPO 屏幕反复拉高至 `72Hz/90Hz`，增加耗电与刷新率抖动。

@@ -41,6 +41,16 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.2.16',
+    date: '2026-12-01',
+    channel: 'dev',
+    summary: '基于原生 Canvas + displaySync 30fps 重构输入框 25 组合思考流光，彻底根治流光静止不动缺陷',
+    items: [
+      '彻底定位并根治输入框思考流光静止不动的双层根因：此前挂载于 .overlay(CustomBuilder) 内的 animateTo(iterations: -1) 会在聊天页高频刷新状态（如思考跳点与上下文更新）时被父节点属性重写中途打断并永久锁死在终态',
+      'AiFlowGlow 升级为原生 Canvas + ArkGraphics2D displaySync（锁定 30fps / 最高 60Hz，LTPO 省电安全）帧同步渲染并移入输入框真实 Stack 底层，完整实现 5 套深浅双标定配色 × 5 种液态流体动效（双边游弋极光 / 同心水波涟漪 / 斜向焦散扫光 / 液态极光波浪 / 双轨环绕追光）+ 旋转棱彩流光描边，切后台自动停帧、回前台即时续播',
+    ],
+  },
+  {
     version: 'v3.2.15',
     date: '2026-12-01',
     channel: 'dev',
