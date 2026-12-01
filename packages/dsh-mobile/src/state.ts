@@ -19,7 +19,7 @@ import { decodeBase64Flexible, generateX25519Keypair, x25519PublicFromPrivate } 
 import { isValidCustomBackendId, type CustomAcpBackendSpec } from './backends/types.ts'
 import { hostPort, isLocalHostHeader, lanAddresses, lanRank, tokenMatches } from './http-util.ts'
 
-export const VERSION = '3.2.18'
+export const VERSION = '3.2.19'
 export const DEFAULT_PORT = 8901
 export const PAIR_TTL_MS = 15 * 60 * 1000
 export const PAIR_FAIL_LIMIT = 8
@@ -544,19 +544,23 @@ export function setDeviceRevoked(
   return { ok: true, devices: list }
 }
 
-const MAX_PUSH_TARGETS = 16
+const MAX_PUSH_TARGETS = 8
+const PUSH_TARGET_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
-/** 读取已注册的手机推送目标列表（按更新时间倒序）。 */
+/** 读取已注册的手机推送目标列表（按更新时间倒序，自动按 deviceId / pushToken 去重并剔除超 30 天僵尸项）。 */
 export function pushTargets(): PushRegistration[] {
   const raw = readState().pushTargets
   if (!Array.isArray(raw)) return []
-  const out: PushRegistration[] = []
+  const now = Date.now()
+  const parsed: PushRegistration[] = []
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue
     const r = item as Partial<PushRegistration>
     const pushToken = typeof r.pushToken === 'string' ? r.pushToken.trim() : ''
     if (pushToken.length < 16) continue
-    out.push({
+    const updatedAt = Number(r.updatedAt) || 0
+    if (updatedAt > 0 && now - updatedAt > PUSH_TARGET_TTL_MS) continue
+    parsed.push({
       deviceId: typeof r.deviceId === 'string' && r.deviceId.trim() !== '' ? r.deviceId.trim() : pushToken.slice(0, 16),
       pushToken,
       relayUrl: typeof r.relayUrl === 'string' && r.relayUrl.trim() !== '' ? r.relayUrl.trim() : 'https://feedback.juo.de5.net',
@@ -564,20 +568,35 @@ export function pushTargets(): PushRegistration[] {
       enabled: r.enabled !== false,
       bgOnly: r.bgOnly !== false,
       showTitle: r.showTitle !== false,
-      updatedAt: Number(r.updatedAt) || 0,
+      updatedAt,
     })
   }
-  out.sort((a, b) => b.updatedAt - a.updatedAt)
+  parsed.sort((a, b) => b.updatedAt - a.updatedAt)
+  const out: PushRegistration[] = []
+  const seenDev = new Set<string>()
+  const seenTok = new Set<string>()
+  for (const item of parsed) {
+    if (seenDev.has(item.deviceId) || seenTok.has(item.pushToken)) continue
+    seenDev.add(item.deviceId)
+    seenTok.add(item.pushToken)
+    out.push(item)
+  }
   return out
 }
 
-/** 写入或更新手机 Push Token 与推送偏好（按 deviceId 或 pushToken 去重，保留已有 relaySecret，上限 16 条）。 */
+/** 写入或更新手机 Push Token 与推送偏好（按 deviceId 与 pushToken 双重去重，清理超 30 天过期项，上限 8 条）。 */
 export function upsertPushTarget(reg: PushRegistration): PushRegistration[] {
+  const now = Date.now()
   const current = pushTargets()
   const matched = current.find((t) => t.deviceId === reg.deviceId || t.pushToken === reg.pushToken)
   const keptSecret = reg.relaySecret.trim() !== '' ? reg.relaySecret.trim() : (matched?.relaySecret ?? '')
-  const list = current.filter((t) => t.deviceId !== reg.deviceId && t.pushToken !== reg.pushToken)
-  list.unshift({ ...reg, relaySecret: keptSecret, updatedAt: Date.now() })
+  const list = current.filter(
+    (t) =>
+      t.deviceId !== reg.deviceId
+      && t.pushToken !== reg.pushToken
+      && !(t.updatedAt > 0 && now - t.updatedAt > PUSH_TARGET_TTL_MS),
+  )
+  list.unshift({ ...reg, relaySecret: keptSecret, updatedAt: now })
   const bounded = list.slice(0, MAX_PUSH_TARGETS)
   writeState({ pushTargets: bounded })
   return bounded

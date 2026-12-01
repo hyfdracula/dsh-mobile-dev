@@ -247,7 +247,7 @@
       - ③ `ChatPage.send()` 在捕获非 4xx 传输/超时异常后、弹出失败提示前，先静默等待 `550ms` 拉取服务端最新消息与队列做送达对账（`hasDeliveredMessageInSnapshot`），已送达则静默按成功落盘；
       - ④ 外部引擎（如 Antigravity）在用户气泡末尾附加 `\n[已附带 N 张图片]` 且不填 `images[]`，导致 `Outbox.settle()` 精确字符串比对永远失败并滞留 `未发出 1`；现由 `normalizeOutboxCompareText()` 剥离手机头与附件尾标做归一化前缀对账，并由 `reconcileOutboxItems()` 解析 `[已附带 N 张图片]` 计数补全纯图消息核销。
 
-### 5.2 Windows 电脑端网关与多引擎二十六大深坑
+### 5.2 Windows 电脑端网关与多引擎二十八大深坑
 
 1. **Windows CLI 子进程派生与进程树清理坑**
    - Windows 下 npm 全局命令多为 `.cmd` / `.ps1` 批处理包装，直接 `child_process.spawn('claude', ...)` 会报 `ENOENT` 或 `EINVAL`；所有外部 CLI 必须经 `gateway/src/backends/process-util.ts` 的 `resolveCliCommand` 解析真实入口并经 `spawnCli` 启动，中断或超时回收必须调用 `killProcessTree`（`taskkill /T /F`）清理整棵子进程树。
@@ -362,6 +362,14 @@
 26. **零依赖 E2EE 远程桌面安全边界、防误报与双线程解耦设计要点**
     - **安全默认闭环**：`state.ts` 中 `allowRemoteDesktop()` 严格默认为 `false`（仅在电脑端 DSH 设置面板显式开启「允许远程桌面」后放行，关闭瞬间立即回收采集助手），且刻意不开放远程重启电脑、强杀进程或任意 `Start-Process` 等高危系统指令，聚焦屏幕观看/操控、双向剪贴板与顶层可见窗口切换。
     - **一次预编译缓存 + 双线程解耦 + 静帧跳过**：`routes/remote-desktop.ts` 在首次启用时将原创 C# .NET 4.x 源码按内容 SHA-256 一次性编译缓存至 `~/.dsh/cache/rd-helper-<hash>.exe`（避开 PowerShell `-EncodedCommand` 现场编译慢与杀软误报，后续 `< 100ms` 秒启）；助手内部拆分独立抓帧线程与 STA 控制/剪贴板/窗口线程并按请求 `id` 并发复用，避免鼠标点击/按键被截屏编码堵塞；抓帧前先计算 `64×40` 网格 64 位 FNV-1a 像素采样哈希，静帧返回 `unchanged: true` 跳过 JPEG 编码与 Base64 传输（零流量），客户端交互期间进入 `2s` 爆发提速并在空闲 `2 分钟` 自动退出；客户端 `RemoteDesktopView.ets` 叠绘矢量光标采用离散直设坐标（严禁无界 `animateTo` 触发 LTPO 提频），横屏全屏退出与 `aboutToDisappear` 双重兜底恢复窗口方向与系统栏。
+
+27. **Clash/Mihomo 虚拟 TUN IPv6 ULA 污染配对入口与跨境公网隧道瞬时 `HTTP 502` 配对失败坑**
+    - **现象**：桌面端开启 Clash Verge / Mihomo TUN 时，网关 `lanAddresses()` 仅过滤了 IPv4 `198.18.0.0/15` 与 IPv6 `fe80`，漏放了虚拟网卡的 ULA 私有 IPv6 地址（如 `fdfe:dcba:9876::1`），导致其占用二维码备选通道槽位并拖慢首次配对探测；另在跨境高延迟时段自建 `frpc` 隧道发生 1~2 秒重连窗口或握手耗时长于 `4s` 时，客户端 `Pairing.ets` 命中 `HTTP 502` 或连接超时后立即宣告全部通道失败。
+    - **根因与解法**：`gateway/src/http-util.ts` 的 `lanAddresses()` 升级为按网卡名剔除代理 TUN 与本机虚拟交换机（`Meta` / `Mihomo` / `Clash` / `sing-box` / `vEthernet (WSL|Default Switch|NAT)` / `VMware` / `VirtualBox`），并过滤全部非全局 IPv6（`fe80::/10`、`fc00::/7` ULA、`ff00::/8` 组播及 `::`）；客户端 `Pairing.ets` 将公网 `https://` 通道连接超时放宽至 `8000ms`、读超时放宽至 `10000ms`，并在 `claimAny`、`info` 与 `requestRemotePair` 命中瞬时 `502/503/504/530` 或超时/断流后自动退避 `1500ms` 重试一次（因 502 未抵达桌面网关，6 位一次性配对码不会被误消耗）。另若使用 PowerShell 修改 `frpc.toml`，严禁使用会写入 UTF-8 BOM 的 `Set-Content -Encoding UTF8`（Go TOML 解析器会拒认），必须无 BOM 写入并经 `frpc verify` 校验。
+
+28. **历史重装残留僵尸 `pushTargets` 引发单回合多次串行推送与配额浪费坑**
+    - **现象**：单次对话回合完成时，网关日志连续打印多条间隔 ~1 秒的 `push sent` 记录，拖慢异步推送且成倍消耗中继每日配额。
+    - **根因与解法**：测试期反复卸载重装客户端会更换 `installId` 与华为 Push Token，旧条目长期滞留在 `dsh-mobile.json` 的 `pushTargets` 数组中（旧上限 16 条且无过期淘汰），`NotifyMonitor.dispatchPush()` 逐条串行 `await postToRelay` 且仅在收到 `invalid_token` 时清理。现由 `state.ts` 将 `pushTargets` 按 `deviceId` 与 `pushToken` 双重去重、自动剔除超过 30 天的僵尸记录并收紧上限至 8 条；`notify-monitor.ts` 改为 `Promise.allSettled` 并行投递、在推送日志记录 8 位短 `dev=` 标识便于溯源，并在中继返回 `invalid_token` / `invalid_relay_secret` / `bad_token` / `missing_relay_secret` 或 HTTP `401/403/410` 时立即自动移除失效目标。
 
 ---
 

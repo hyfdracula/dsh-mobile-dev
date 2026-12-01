@@ -41,6 +41,17 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.2.19',
+    date: '2026-12-02',
+    channel: 'dev',
+    summary: '加固公网隧道配对抗抖动自动重试、过滤虚拟网卡 IPv6 ULA 死地址，并治理后台推送多目标重复发送',
+    items: [
+      '客户端配对通道抗抖动升级（Pairing）：公网 HTTPS 入口连接超时放宽至 8 秒、读取超时放宽至 10 秒，遇隧道重连窗口期的瞬时 502/503/504/530 或超时后自动退避 1.5 秒重试一次（覆盖扫码/6 位码配对、手动探测与远程申请审批全链路）',
+      '电脑端网关网卡枚举过滤升级（lanAddresses）：主动剔除 Clash/Mihomo/WSL/VM 等虚拟 TUN 网卡名，以及 fc00::/7（如 fdfe:dcba:9876::1）ULA 私有 IPv6 与 fe80::/10 链路本地地址，防止死地址占用配对二维码备选槽位并拖慢首次连接',
+      '电脑端后台推送目标去重与并行分发（NotifyMonitor / state）：按 deviceId 与 pushToken 双重去重并自动清理超 30 天僵尸注册记录，多目标改为并行投递并记录短设备标识，收到中继 401/403/410 或凭据/令牌失效响应时自动剔除陈旧目标',
+    ],
+  },
+  {
     version: 'v3.2.18',
     date: '2026-12-01',
     channel: 'dev',

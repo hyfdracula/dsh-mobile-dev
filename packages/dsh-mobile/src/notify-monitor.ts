@@ -390,45 +390,63 @@ export class NotifyMonitor {
       if (oldest === undefined) break
       this.lastPushBySession.delete(oldest)
     }
-    const targets = pushTargets().filter((t) => t.enabled)
-    if (targets.length === 0) return
+    const rawTargets = pushTargets().filter((t) => t.enabled)
+    if (rawTargets.length === 0) return
 
     const phoneOnline = this.presence.online && (Date.now() - this.presence.updatedAt < PRESENCE_TTL_MS)
     if (phoneOnline && this.presence.activeSessionId === sessionId) {
       return
     }
 
-    const safeTitle = (title.trim() || '会话').slice(0, 32)
-    for (const target of targets) {
-      if (phoneOnline && target.bgOnly) {
-        continue
-      }
-      const isErr = status === 'error' || status === 'interrupted'
-      const pushTitle = event === 'asking'
-        ? '等你回答'
-        : (isErr ? '回合已结束' : '任务完成')
-      const pushBody = event === 'asking'
-        ? (target.showTitle ? `「${safeTitle}」有一个问题需要你确认` : '智能体有一个问题需要你确认，点开查看')
-        : (target.showTitle ? `「${safeTitle}」已经回复，点开看看` : '有一条智能体回复已完成，点开查看')
+    const seenTokens = new Set<string>()
+    const eligible = rawTargets.filter((target) => {
+      if (phoneOnline && target.bgOnly) return false
+      if (seenTokens.has(target.pushToken)) return false
+      seenTokens.add(target.pushToken)
+      return true
+    })
+    if (eligible.length === 0) return
 
-      await this.postToRelay(target.relayUrl, target.relaySecret, {
-        pushToken: target.pushToken,
-        event,
-        sessionId,
-        notifyId: notifyIdOf(sessionId),
-        title: pushTitle,
-        body: pushBody,
-        foregroundShow: false,
-        badgeAdd: 1,
-      })
-    }
+    const safeTitle = (title.trim() || '会话').slice(0, 32)
+    const isErr = status === 'error' || status === 'interrupted'
+    const pushTitle = event === 'asking'
+      ? '等你回答'
+      : (isErr ? '回合已结束' : '任务完成')
+
+    await Promise.allSettled(
+      eligible.map((target) => {
+        const pushBody = event === 'asking'
+          ? (target.showTitle ? `「${safeTitle}」有一个问题需要你确认` : '智能体有一个问题需要你确认，点开查看')
+          : (target.showTitle ? `「${safeTitle}」已经回复，点开看看` : '有一条智能体回复已完成，点开查看')
+
+        return this.postToRelay(
+          target.relayUrl,
+          target.relaySecret,
+          {
+            pushToken: target.pushToken,
+            event,
+            sessionId,
+            notifyId: notifyIdOf(sessionId),
+            title: pushTitle,
+            body: pushBody,
+            foregroundShow: false,
+            badgeAdd: 1,
+          },
+          target.deviceId,
+        )
+      }),
+    )
   }
 
   private async postToRelay(
     relayUrl: string,
     relaySecret: string,
     payload: Record<string, unknown>,
+    deviceId?: string,
   ): Promise<PushRelayResult> {
+    const devTag = (deviceId && deviceId.trim() !== '')
+      ? deviceId.trim().slice(0, 8)
+      : (typeof payload.pushToken === 'string' ? payload.pushToken.slice(0, 8) : '-')
     const cleanSecret = relaySecret.trim()
     if (cleanSecret.length < 32) {
       return {
@@ -459,19 +477,27 @@ export class NotifyMonitor {
       const hwCode = data?.hwCode !== undefined ? String(data.hwCode) : undefined
       const msg = String(data?.message ?? (res.ok ? 'ok' : `HTTP ${String(res.status)}`))
       if (res.ok && data?.ok === true) {
-        void record(this.deps.logFile, `push sent event=${String(payload.event)} id=${String(payload.notifyId)}`)
+        void record(this.deps.logFile, `push sent dev=${devTag} event=${String(payload.event)} id=${String(payload.notifyId)}`)
         return { ok: true, code, hwCode, requestId: data.requestId ? String(data.requestId) : undefined, message: '已发送后台测试推送' }
       }
-      if (code === 'invalid_token' && typeof payload.pushToken === 'string') {
+      const shouldPrune =
+        code === 'invalid_token'
+        || code === 'invalid_relay_secret'
+        || code === 'bad_token'
+        || code === 'missing_relay_secret'
+        || res.status === 401
+        || res.status === 403
+        || res.status === 410
+      if (shouldPrune && typeof payload.pushToken === 'string') {
         removePushTarget(payload.pushToken)
-        void record(this.deps.logFile, 'push removed invalid_token')
+        void record(this.deps.logFile, `push removed stale target dev=${devTag} code=${code || String(res.status)}`)
       } else {
-        void record(this.deps.logFile, `push relay failed code=${code} hw=${hwCode ?? '-'} msg=${msg}`)
+        void record(this.deps.logFile, `push relay failed dev=${devTag} code=${code} hw=${hwCode ?? '-'} msg=${msg}`)
       }
       return { ok: false, code, hwCode, message: msg }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      void record(this.deps.logFile, `push relay error: ${msg}`)
+      void record(this.deps.logFile, `push relay error dev=${devTag}: ${msg}`)
       return { ok: false, code: 'network_error', message: msg }
     }
   }
@@ -518,14 +544,19 @@ export class NotifyMonitor {
           : '尚未收到手机上传的 Push Token',
       }
     }
-    return await this.postToRelay(relayUrl || target.relayUrl, target.relaySecret, {
-      pushToken: target.pushToken,
-      event: 'test',
-      notifyId: 990002,
-      title: 'Agent Mobile 后台推送测试',
-      body: target.showTitle ? '若能收到此通知，说明 Push Kit 与云端中继通道已打通' : '收到一条后台推送测试消息',
-      foregroundShow: true,
-      badgeAdd: 0,
-    })
+    return await this.postToRelay(
+      relayUrl || target.relayUrl,
+      target.relaySecret,
+      {
+        pushToken: target.pushToken,
+        event: 'test',
+        notifyId: 990002,
+        title: 'Agent Mobile 后台推送测试',
+        body: target.showTitle ? '若能收到此通知，说明 Push Kit 与云端中继通道已打通' : '收到一条后台推送测试消息',
+        foregroundShow: true,
+        badgeAdd: 0,
+      },
+      target.deviceId,
+    )
   }
 }
