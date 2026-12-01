@@ -13,6 +13,7 @@ import { applyTheme, bumpThemeRevNow, markThemeTransition, resolveDark, THEME_AU
 import { LegalDocKind } from '../common/LegalDocs';
 import { LegalSheet } from '../view/LegalSheet';
 import { ChatPage } from '../view/ChatPage';
+import { ExtrasPanel } from '../view/ExtrasPanel';
 import { PresetsPage } from '../view/PresetsPage';
 import { PairPage } from '../view/PairPage';
 import { ShellPage } from '../view/ShellPage';
@@ -74,6 +75,8 @@ struct Index {
   @State private privacyAccepted: boolean = false;
   @State private legalKind: LegalDocKind = 'privacy';
   @State private legalOpen: boolean = false;
+  @State private rdFullscreen: boolean = false;
+  @State private rdFsExitTick: number = 0;
   /** 每次重建导航栈自增，40ms 延迟里若已变化就放弃回填 */
   private navRev: number = 0;
   /** 在线心跳定时器，-1 表示没在跑 */
@@ -1079,6 +1082,32 @@ struct Index {
       ChatPage({ api: this.api, param: param })
     } else if (name === 'presets') {
       PresetsPage({ api: this.api, param: param })
+    } else if (name === 'remote_desktop') {
+      HdsNavDestination() {
+        ExtrasPanel({
+          mode: 'rd',
+          sessionId: '',
+          exitRdTick: this.rdFsExitTick,
+          api: this.api,
+          onRdFullscreen: (v: boolean) => {
+            this.rdFullscreen = v;
+          },
+          onExit: () => {
+            this.rdFullscreen = false;
+            this.stack.pop();
+          }
+        })
+      }
+      .hideTitleBar(true)
+      .hideBackButton(true)
+      .backgroundColor(this.themeBg)
+      .onBackPressed(() => {
+        if (this.rdFullscreen) {
+          this.rdFsExitTick += 1;
+          return true;
+        }
+        return false;
+      })
     } else if (name === 'pair_prepare' || name === 'pair_connect') {
       HdsNavDestination() {
         PairPage({

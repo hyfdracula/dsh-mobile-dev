@@ -19,7 +19,7 @@ import { decodeBase64Flexible, generateX25519Keypair, x25519PublicFromPrivate } 
 import { isValidCustomBackendId, type CustomAcpBackendSpec } from './backends/types.ts'
 import { hostPort, isLocalHostHeader, lanAddresses, lanRank, tokenMatches } from './http-util.ts'
 
-export const VERSION = '3.2.17'
+export const VERSION = '3.2.18'
 export const DEFAULT_PORT = 8901
 export const PAIR_TTL_MS = 15 * 60 * 1000
 export const PAIR_FAIL_LIMIT = 8
@@ -85,6 +85,7 @@ export interface MobileState {
   pair?: Partial<PairPrefs>
   answerMode?: AnswerMode
   allowTerminal?: boolean
+  allowRemoteDesktop?: boolean
   previewPorts?: number[]
   enabledBackends?: Record<string, boolean>
   customBackends?: CustomAcpBackendSpec[]
@@ -229,6 +230,11 @@ export function answerMode(): AnswerMode {
 /** 是否允许手机使用远程交互终端（默认 `true`）。 */
 export function allowTerminal(): boolean {
   return readState().allowTerminal !== false
+}
+
+/** 是否允许手机查看与操控电脑远程桌面（默认 `false`，需电脑端显式开启）。 */
+export function allowRemoteDesktop(): boolean {
+  return readState().allowRemoteDesktop === true
 }
 
 /** 允许手机预览的本机 127.0.0.1 端口白名单（默认 `[]`）。 */
@@ -982,6 +988,7 @@ export class PairingRuntime {
       publicUrl: prefs.publicUrl,
       answerMode: answerMode(),
       allowTerminal: allowTerminal(),
+      allowRemoteDesktop: allowRemoteDesktop(),
       previewPorts: previewPorts(),
       lan,
       alts,

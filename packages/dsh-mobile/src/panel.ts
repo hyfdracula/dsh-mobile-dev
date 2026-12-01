@@ -16,6 +16,7 @@ export interface PanelPrefs {
   publicUrl: string
   answerMode: AnswerMode
   allowTerminal: boolean
+  allowRemoteDesktop: boolean
   previewPorts: number[]
 }
 
@@ -164,6 +165,14 @@ export const createPanel = (ctx: PanelCtx): PanelBundle => {
       nextAllowTerminal = body.allowTerminal
     }
 
+    let nextAllowRemoteDesktop = current.allowRemoteDesktop === true
+    if (body.allowRemoteDesktop !== undefined) {
+      if (typeof body.allowRemoteDesktop !== 'boolean') {
+        return panelJson(400, { error: '允许远程桌面开关必须是布尔值' })
+      }
+      nextAllowRemoteDesktop = body.allowRemoteDesktop
+    }
+
     let nextPreviewPorts: number[] = Array.isArray(current.previewPorts)
       ? (current.previewPorts as number[])
       : []
@@ -181,12 +190,13 @@ export const createPanel = (ctx: PanelCtx): PanelBundle => {
       publicUrl,
       answerMode: nextAnswerMode,
       allowTerminal: nextAllowTerminal,
+      allowRemoteDesktop: nextAllowRemoteDesktop,
       previewPorts: nextPreviewPorts,
     }
 
     ctx.writePrefs(next)
     await ctx.record(
-      `200 PANEL config lan=${String(next.allowLan)} remote=${String(next.allowRemote)} answer=${next.answerMode} term=${String(next.allowTerminal)} ports=${next.previewPorts.join(',')}`,
+      `200 PANEL config lan=${String(next.allowLan)} remote=${String(next.allowRemote)} answer=${next.answerMode} term=${String(next.allowTerminal)} rd=${String(next.allowRemoteDesktop)} ports=${next.previewPorts.join(',')}`,
     )
     return panelJson(200, panelSnapshot())
   }

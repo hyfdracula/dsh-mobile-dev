@@ -1121,6 +1121,7 @@ export struct SessionList {
       onOpenNewWs: () => { this.wsSheetTab = 'browse'; this.wsSheetOn = true; },
       onExitArchived: () => { this.setArchivedMode(false); },
       onPickMachine: (id: string) => { this.onPickMachine(id); },
+      onOpenRemoteDesktop: () => { this.stack.pushPathByName('remote_desktop', null); },
       onSelectGroupBy: (g: string) => {
         Haptics.tap(); this.groupBy = g;
         writeListViewPrefs(this.groupBy, this.listState, this.sortBy); this.applyListState();

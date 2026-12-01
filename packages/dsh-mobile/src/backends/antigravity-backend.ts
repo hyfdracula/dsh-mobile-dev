@@ -1100,8 +1100,10 @@ export class AntigravityBackend extends AcpSessionBackend {
       if (lsState === 'running') {
         authoritativeRunning = true
       } else if (lsState === 'idle') {
-        authoritativeRunning = acpRunning
-        if (!acpRunning) {
+        // 桌面端 LLM 休眠等待后台命令（如下载/编译）时 GetConversation 返回 RUN_STATE_IDLE，
+        // 但 SQLite steps 仍含真实 status=2 后台任务（对应桌面端「N tasks running」），须保持运行态展示。
+        authoritativeRunning = acpRunning || snap?.sqliteActive === true
+        if (!authoritativeRunning) {
           clearAntigravityLiveGrace(row.rawId)
           this.bridgeBus?.markSessionIdle('antigravity', row.rawId)
         }
@@ -1158,11 +1160,12 @@ export class AntigravityBackend extends AcpSessionBackend {
     const cache = this.getOrCreateCache(realId)
     const acpRunning = super.isRunning(realId)
     const lsState = !acpRunning ? await this.queryDesktopRunState(realId, 1000) : 'unknown'
-    if (lsState === 'idle' && !acpRunning) {
+    const disk = readAntigravityTranscript(realId)
+    const hasSqliteBg = disk?.sqliteActive === true
+    if (lsState === 'idle' && !acpRunning && !hasSqliteBg) {
       clearAntigravityLiveGrace(realId)
       this.bridgeBus?.markSessionIdle('antigravity', realId)
     }
-    const disk = readAntigravityTranscript(realId)
     const bridgeRunning = this.bridgeBus?.isSessionRunningViaBridge('antigravity', realId) === true
     if (disk !== null && disk.messages.length > 0) {
       // 用户在手机显式切换并固定了模型时，只有桌面端确实执行了更新的回合才允许被 disk.model 覆盖
@@ -1183,7 +1186,7 @@ export class AntigravityBackend extends AcpSessionBackend {
       const running =
         lsState === 'running'
           ? true
-          : (lsState === 'idle' ? acpRunning : (acpRunning || disk.running || bridgeRunning))
+          : (lsState === 'idle' ? (acpRunning || hasSqliteBg) : (acpRunning || disk.running || bridgeRunning))
 
       // 合并手机刚发出但尚未落盘到 transcript_full.jsonl 的回合，防止退出重进或首秒刷盘延迟丢失消息
       const buffered = this.phoneTurnBuffer.get(realId)

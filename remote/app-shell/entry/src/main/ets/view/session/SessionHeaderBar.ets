@@ -34,6 +34,7 @@ export struct SessionHeaderBar {
   onOpenNewWs: () => void = () => {};
   onExitArchived: () => void = () => {};
   onPickMachine: (id: string) => void = () => {};
+  onOpenRemoteDesktop: () => void = () => {};
   onSelectGroupBy: (g: string) => void = () => {};
   onSelectSortBy: (sb: string) => void = () => {};
   onSetArchived: (want: boolean) => void = () => {};
@@ -423,7 +424,7 @@ export struct SessionHeaderBar {
                     .fontColor(Tokens.fg)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .constraintSize({ maxWidth: this.wideScreen ? 220 : 144 })
+                    .constraintSize({ maxWidth: this.wideScreen ? 220 : 122 })
                   Image($r('app.media.ic_down'))
                     .width(13)
                     .height(13)
@@ -484,6 +485,31 @@ export struct SessionHeaderBar {
 
             Blank()
 
+            // 远程桌面直达圆钮（首页顶栏设备级入口，尺寸对齐 46x46 顶栏圆钮）
+            Stack() {
+              Image($r('app.media.ic_remote_desktop'))
+                .width(20).height(20)
+                .fillColor(Tokens.fg)
+                .objectFit(ImageFit.Contain)
+            }
+            .width(46).height(46).borderRadius(Tokens.rPill)
+            .backgroundColor(this.pillBg())
+            .backdropBlur(this.pillBlur())
+            .border({ width: 1, color: this.pillBorderColor() })
+            .shadow(this.pillShadow())
+            .systemMaterial(this.pillMat())
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+            .accessibilityText('远程桌面')
+            .onClick(() => {
+              Haptics.tap();
+              this.onOpenRemoteDesktop();
+            })
+            .animation(null)
+            .opacity(this.hdrEntered ? 1 : 0)
+            .animation(this.hdrEntered ? Motion.headerPopOpacityAnim(145, this.motionMode, 205) : null)
+            .translate({ x: this.hdrEntered ? 0 : -148 })
+            .animation(this.hdrEntered ? Motion.headerPopScaleAnim(145, this.motionMode) : null)
+
             // 切换电脑圆钮（F05 统一弹出卡片，尺寸对齐聊天页 46x46 顶部控件）
             Stack() {
               Image($r('app.media.ic_pc'))
@@ -491,7 +517,7 @@ export struct SessionHeaderBar {
                 .fillColor((this.machinesVer >= 0 && Machines.list().length > 1) ? Tokens.accent : Tokens.fg)
                 .objectFit(ImageFit.Contain)
             }
-            .width(46).height(46).borderRadius(Tokens.rPill)
+            .width(46).height(46).borderRadius(Tokens.rPill).margin({ left: 7 })
             .backgroundColor(this.pillBg())
             .backdropBlur(this.pillBlur())
             .border({ width: 1, color: this.pillBorderColor() })
@@ -529,7 +555,7 @@ export struct SessionHeaderBar {
                 .fillColor(this.archivedView ? Tokens.accent : Tokens.fg)
                 .objectFit(ImageFit.Contain)
             }
-            .width(46).height(46).borderRadius(Tokens.rPill).margin({ left: 9 })
+            .width(46).height(46).borderRadius(Tokens.rPill).margin({ left: 7 })
             .backgroundColor(this.pillBg())
             .backdropBlur(this.pillBlur())
             .border({ width: 1, color: this.pillBorderColor() })
@@ -586,7 +612,7 @@ export struct SessionHeaderBar {
                 this.openSearch();
               })
             }
-            .width(46).height(46).margin({ left: 9 })
+            .width(46).height(46).margin({ left: 7 })
             .animation(null)
             .opacity(this.hdrEntered ? 1 : 0)
             .animation(this.hdrEntered ? Motion.headerPopOpacityAnim(Motion.HEADER_DELAY_RIGHT_OUTER, this.motionMode, 220) : null)

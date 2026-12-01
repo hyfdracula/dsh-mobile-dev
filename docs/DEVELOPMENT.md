@@ -247,7 +247,7 @@
       - ③ `ChatPage.send()` 在捕获非 4xx 传输/超时异常后、弹出失败提示前，先静默等待 `550ms` 拉取服务端最新消息与队列做送达对账（`hasDeliveredMessageInSnapshot`），已送达则静默按成功落盘；
       - ④ 外部引擎（如 Antigravity）在用户气泡末尾附加 `\n[已附带 N 张图片]` 且不填 `images[]`，导致 `Outbox.settle()` 精确字符串比对永远失败并滞留 `未发出 1`；现由 `normalizeOutboxCompareText()` 剥离手机头与附件尾标做归一化前缀对账，并由 `reconcileOutboxItems()` 解析 `[已附带 N 张图片]` 计数补全纯图消息核销。
 
-### 5.2 Windows 电脑端网关与多引擎二十四大深坑
+### 5.2 Windows 电脑端网关与多引擎二十六大深坑
 
 1. **Windows CLI 子进程派生与进程树清理坑**
    - Windows 下 npm 全局命令多为 `.cmd` / `.ps1` 批处理包装，直接 `child_process.spawn('claude', ...)` 会报 `ENOENT` 或 `EINVAL`；所有外部 CLI 必须经 `gateway/src/backends/process-util.ts` 的 `resolveCliCommand` 解析真实入口并经 `spawnCli` 启动，中断或超时回收必须调用 `killProcessTree`（`taskkill /T /F`）清理整棵子进程树。
@@ -354,6 +354,14 @@
 24. **Antigravity 只读打开 SQLite WAL 污染空闲会话时间戳导致卡片误显「刚刚」坑**
     - **现象**：部分已结束数小时甚至数天的 Antigravity 历史会话，在手机会话列表上卡片时间反复显示为「刚刚」。
     - **根因与解法**：在 SQLite WAL 模式下，网关只读打开历史会话的 `conversations/<id>.db` 时，系统会刷新伴生 `-wal` 文件的 `mtime` 至当前时刻；此前 `antigravity-transcript.ts` 的 `probeAntigravityDiskActivity()` 与 `readAntigravityTranscript()` 无条件将 `live.walMtimeMs` 纳入 `Math.max(...)` 计算 `updatedAt`，导致旧空闲会话每次被探测都被刷成「刚刚」。现严格限定仅在 `live.running === true`（或 `effectiveRunning === true`）的真实活跃运行态才纳入 `live.walMtimeMs`，空闲会话一律使用真实转录与历史事件时间戳；客户端 `SessionList.ets` 与 `SessionTile.ets` 同步新增前台每 `30s` 刷新的 `clockMinTick` 时钟键，保证停留列表页时相对时间标签（`刚刚 -> 1 分钟前 -> ...`）自动推进。
+
+25. **Antigravity 后台长耗时命令运行期间（`N tasks running`）手机端误判空闲看似卡住坑**
+    - **现象**：桌面端 Antigravity 启动后台下载/编译命令（`run_command` 后台化，桌面端显示 `N tasks running` 与命令行图标）后，LLM 回合暂时休眠等待任务结束，导致手机端显示空闲发送箭头且完全看不出后台仍在跑什么，易被误认为卡死。
+    - **根因与解法**：三重根因叠加——① 桌面 LLM 休眠等待后台任务时 `ConversationService/GetConversation` 返回 `RUN_STATE_IDLE`，此前 `antigravity-backend.ts` 无条件将 `running` 覆写为 `false`；② `antigravity-transcript.ts` 仅查询最新 8 步（`ORDER BY idx DESC LIMIT 8`）且对 `wal` 静止超过 5 分钟直接跳过 SQLite，导致步号较早的长耗时后台任务（`step_type=132, status=2`）被彻底漏检；③ `routes/backends.ts` SSE 指纹仅校验 `t.summary.length`，日志行等长刷新不会推送。现改为全表查询 `SELECT ... FROM steps WHERE status = 2`，结合 `.system_generated/tasks/task-<idx>.log` 目录与日志尾行每 `1.2s` 实时提取命令摘要与最新进度行挂入 `后台命令行` 运行态工具轨迹，`antigravity-backend.ts` 在 `lsState === 'idle'` 时尊重真实 `snap.sqliteActive === true` 保持运行态（同时确保无 `status=2` 的已结束会话依旧立即归闲不自锁），SSE 指纹纳入运行中工具尾部切片实现进度实时滚动。
+
+26. **零依赖 E2EE 远程桌面安全边界、防误报与双线程解耦设计要点**
+    - **安全默认闭环**：`state.ts` 中 `allowRemoteDesktop()` 严格默认为 `false`（仅在电脑端 DSH 设置面板显式开启「允许远程桌面」后放行，关闭瞬间立即回收采集助手），且刻意不开放远程重启电脑、强杀进程或任意 `Start-Process` 等高危系统指令，聚焦屏幕观看/操控、双向剪贴板与顶层可见窗口切换。
+    - **一次预编译缓存 + 双线程解耦 + 静帧跳过**：`routes/remote-desktop.ts` 在首次启用时将原创 C# .NET 4.x 源码按内容 SHA-256 一次性编译缓存至 `~/.dsh/cache/rd-helper-<hash>.exe`（避开 PowerShell `-EncodedCommand` 现场编译慢与杀软误报，后续 `< 100ms` 秒启）；助手内部拆分独立抓帧线程与 STA 控制/剪贴板/窗口线程并按请求 `id` 并发复用，避免鼠标点击/按键被截屏编码堵塞；抓帧前先计算 `64×40` 网格 64 位 FNV-1a 像素采样哈希，静帧返回 `unchanged: true` 跳过 JPEG 编码与 Base64 传输（零流量），客户端交互期间进入 `2s` 爆发提速并在空闲 `2 分钟` 自动退出；客户端 `RemoteDesktopView.ets` 叠绘矢量光标采用离散直设坐标（严禁无界 `animateTo` 触发 LTPO 提频），横屏全屏退出与 `aboutToDisappear` 双重兜底恢复窗口方向与系统栏。
 
 ---
 

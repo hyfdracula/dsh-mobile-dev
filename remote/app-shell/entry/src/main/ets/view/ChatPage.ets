@@ -255,6 +255,8 @@ export struct ChatPage {
   @State private asks: PendingAsk[] = [];
   @State private tasks: TaskStep[] = [];
   @State private extrasMode: string = '';
+  @State private rdFullscreen: boolean = false;
+  @State private rdFsExitTick: number = 0;
   @State private webConsoleOn: boolean = false;
 
   @State private err: string = '';
@@ -3683,8 +3685,15 @@ export struct ChatPage {
           ExtrasPanel({
             mode: this.extrasMode,
             sessionId: this.param.id,
+            exitRdTick: this.rdFsExitTick,
             api: this.api,
-            onExit: (): void => { this.extrasMode = ''; }
+            onRdFullscreen: (v: boolean): void => {
+              this.rdFullscreen = v;
+            },
+            onExit: (): void => {
+              this.rdFullscreen = false;
+              this.extrasMode = '';
+            }
           })
         }
 
@@ -3815,7 +3824,15 @@ export struct ChatPage {
     .padding({ top: 0 })
     .onBackPressed(() => {
       if (this.webConsoleOn) { this.webConsoleOn = false; return true; }
-      if (this.extrasMode !== '') { this.extrasMode = ''; return true; }
+      if (this.extrasMode !== '') {
+        if (this.extrasMode === 'rd' && this.rdFullscreen) {
+          this.rdFsExitTick += 1;
+          return true;
+        }
+        this.rdFullscreen = false;
+        this.extrasMode = '';
+        return true;
+      }
       if (this.searchOn) { this.searchOn = false; return true; }
       if (this.bigEditOn) {
         this.bigEditOn = false;

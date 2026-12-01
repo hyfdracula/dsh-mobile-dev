@@ -41,11 +41,13 @@ import { createE2eeRoutes, type InternalDispatchRequest, type InternalDispatchRe
 import { createBackendRoutes } from './routes/backends.ts'
 import { createGitRoutes } from './routes/git.ts'
 import { createHostExtrasRoutes } from './routes/host-extras.ts'
+import { createRemoteDesktopRoutes } from './routes/remote-desktop.ts'
 import { createSessionRoutes } from './routes/sessions.ts'
 import { createTerminalRoutes } from './routes/terminal.ts'
 import { createWebConsoleRoutes } from './routes/web-console.ts'
 import { createWorkspaceFsRoutes } from './routes/workspace-fs.ts'
 import {
+  allowRemoteDesktop,
   allowTerminal,
   answerMode,
   bridgeApprovalMap,
@@ -217,6 +219,7 @@ export function apply(ctx: any, rawConfig?: Config): void {
   })
   const gitRoutes = createGitRoutes(fsRoutes)
   const terminalRoutes = createTerminalRoutes(fsRoutes, logFile)
+  const remoteDesktopRoutes = createRemoteDesktopRoutes(logFile)
   notifyMonitor = new NotifyMonitor({
     controller,
     askBridge,
@@ -682,6 +685,7 @@ export function apply(ctx: any, rawConfig?: Config): void {
           stream: true,
           git: true,
           terminal: allowTerminal(),
+          remoteDesktop: allowRemoteDesktop(),
           plan: true,
           commands: true,
           webConsole: webConsoleRoutes.isReady(),
@@ -898,6 +902,16 @@ export function apply(ctx: any, rawConfig?: Config): void {
           }
           patch.allowTerminal = body.allowTerminal
         }
+        if (body.allowRemoteDesktop !== undefined) {
+          if (typeof body.allowRemoteDesktop !== 'boolean') {
+            send(res, 400, { error: 'allowRemoteDesktop 必须是布尔值' })
+            return
+          }
+          patch.allowRemoteDesktop = body.allowRemoteDesktop
+          if (!body.allowRemoteDesktop) {
+            remoteDesktopRoutes.stopWorker()
+          }
+        }
         if (body.previewPorts !== undefined) {
           const checkedPorts = parsePreviewPorts(body.previewPorts)
           if (!checkedPorts.ok) {
@@ -966,6 +980,7 @@ export function apply(ctx: any, rawConfig?: Config): void {
       if (await fsRoutes.tryHandle(req, res, url, path, method)) return
       if (await gitRoutes.tryHandle(req, res, url, path, method)) return
       if (await terminalRoutes.tryHandle(req, res, url, path, method)) return
+      if (await remoteDesktopRoutes.tryHandle(req, res, url, path, method)) return
       if (await hostExtras.tryHandle(req, res, url, path, method)) return
       if (await sessionRoutes.tryHandle(req, res, url, path, method)) return
 
@@ -1025,8 +1040,12 @@ export function apply(ctx: any, rawConfig?: Config): void {
         },
         answerMode: next.answerMode,
         allowTerminal: next.allowTerminal,
+        allowRemoteDesktop: next.allowRemoteDesktop,
         previewPorts: next.previewPorts,
       })
+      if (!next.allowRemoteDesktop) {
+        remoteDesktopRoutes.stopWorker()
+      }
       if (next.answerMode === 'desktop') {
         askBridge.delegateAll('panel-answer-mode-desktop')
       }
@@ -1110,6 +1129,7 @@ export function apply(ctx: any, rawConfig?: Config): void {
       backendRegistry.dispose()
       sessionRoutes.disposeStreams()
       terminalRoutes.disposeTerminals()
+      remoteDesktopRoutes.dispose()
       webConsoleRoutes.dispose()
       e2eeRoutes.dispose()
       server.close()

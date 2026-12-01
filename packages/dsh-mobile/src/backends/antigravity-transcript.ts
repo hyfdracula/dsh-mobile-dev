@@ -62,11 +62,22 @@ function getSqliteCtor(): DatabaseSyncCtor | null {
   return sqliteCtor
 }
 
+export interface AntigravityBgTask {
+  idx: number
+  id: string
+  summary: string
+  lastLine: string
+  logTail: string
+  logMtimeMs: number
+}
+
 export interface AntigravityLiveState {
   running: boolean
+  sqliteActive: boolean
   phase: 'idle' | 'thinking' | 'tool'
   walMtimeMs: number
   maxStepIdx: number
+  bgTasks: AntigravityBgTask[]
 }
 
 export interface AntigravityTranscriptSnapshot {
@@ -76,6 +87,8 @@ export interface AntigravityTranscriptSnapshot {
   stats: SessionStats
   model: string
   running: boolean
+  sqliteActive: boolean
+  bgTaskCount: number
   phase: 'idle' | 'thinking' | 'tool'
   terminalSettled?: boolean
   updatedAt: number
@@ -107,6 +120,7 @@ interface ParsedSessionState {
   lastEventTime: number
   walCacheMtime: number
   walCacheSize: number
+  walCacheCheckedAt: number
   walCacheState: AntigravityLiveState | null
   walCacheFromGrace: boolean
   lastRunningTrueAt: number
@@ -692,6 +706,67 @@ function ingestTranscriptLine(state: ParsedSessionState, rawLine: string): void 
   }
 }
 
+function decodeJsonFieldFromBlob(blob: unknown, key: string): string {
+  if (!blob) return ''
+  const raw = typeof blob === 'string'
+    ? blob
+    : (blob instanceof Uint8Array ? Buffer.from(blob).toString('utf8') : '')
+  if (!raw) return ''
+  const re = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`)
+  const m = re.exec(raw)
+  if (!m || !m[1]) return ''
+  try {
+    return JSON.parse(`"${m[1]}"`) as string
+  } catch {
+    return m[1]
+  }
+}
+
+function readBgTaskLogTail(rawId: string, stepIdx: number): { lastLine: string; logTail: string; logMtimeMs: number } {
+  const logPath = join(baseAntigravityDir(), 'brain', rawId, '.system_generated', 'tasks', `task-${String(stepIdx)}.log`)
+  try {
+    if (!existsSync(logPath)) return { lastLine: '', logTail: '', logMtimeMs: 0 }
+    const st = statSync(logPath)
+    if (!st.isFile()) return { lastLine: '', logTail: '', logMtimeMs: 0 }
+    const maxTail = 2048
+    const start = Math.max(0, st.size - maxTail)
+    const raw = readBytes(logPath, start, st.size - start)
+    const cleanLines = raw
+      .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+      .replace(/\r/g, '\n')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+    const tailSlice = cleanLines.slice(-6)
+    const lastLine = tailSlice.length > 0 ? tailSlice[tailSlice.length - 1]!.slice(0, 120) : ''
+    return {
+      lastLine,
+      logTail: tailSlice.join('\n').slice(0, 900),
+      logMtimeMs: st.mtimeMs,
+    }
+  } catch {
+    return { lastLine: '', logTail: '', logMtimeMs: 0 }
+  }
+}
+
+function extractBgTaskFromRow(rawId: string, row: Record<string, unknown>): AntigravityBgTask {
+  const idx = Number(row.idx ?? 0)
+  const payload = row.step_payload
+  const toolSummary = decodeJsonFieldFromBlob(payload, 'toolSummary').trim()
+  const cmdLine = decodeJsonFieldFromBlob(payload, 'CommandLine').replace(/\s+/g, ' ').trim()
+  const desc = decodeJsonFieldFromBlob(payload, 'Description').trim()
+  const summary = (toolSummary || desc || cmdLine || `后台任务 #${String(idx)}`).slice(0, 110)
+  const logInfo = readBgTaskLogTail(rawId, idx)
+  return {
+    idx,
+    id: `ag-bg-${String(idx)}`,
+    summary,
+    lastLine: logInfo.lastLine,
+    logTail: logInfo.logTail,
+    logMtimeMs: logInfo.logMtimeMs,
+  }
+}
+
 function probeSqliteLiveState(rawId: string, state?: ParsedSessionState): AntigravityLiveState {
   const dbPath = antigravityDbPath(rawId)
   const walPath = `${dbPath}-wal`
@@ -707,10 +782,10 @@ function probeSqliteLiveState(rawId: string, state?: ParsedSessionState): Antigr
       walMtimeMs = ds.mtimeMs
       walSize = ds.size
     } else {
-      return { running: false, phase: 'idle', walMtimeMs: 0, maxStepIdx: 0 }
+      return { running: false, sqliteActive: false, phase: 'idle', walMtimeMs: 0, maxStepIdx: 0, bgTasks: [] }
     }
   } catch {
-    return { running: false, phase: 'idle', walMtimeMs: 0, maxStepIdx: 0 }
+    return { running: false, sqliteActive: false, phase: 'idle', walMtimeMs: 0, maxStepIdx: 0, bgTasks: [] }
   }
 
   const now = Date.now()
@@ -718,26 +793,50 @@ function probeSqliteLiveState(rawId: string, state?: ParsedSessionState): Antigr
   const abortedAt = abortedAtMap.get(rawId) ?? 0
   if (abortedAt > 0) {
     if (now - abortedAt < 30_000 && walMtimeMs <= abortedAt + 4000) {
-      return { running: false, phase: 'idle', walMtimeMs, maxStepIdx: 0 }
+      return { running: false, sqliteActive: false, phase: 'idle', walMtimeMs, maxStepIdx: 0, bgTasks: [] }
     }
     if (walMtimeMs > abortedAt + 4000 || now - abortedAt >= 30_000) {
       abortedAtMap.delete(rawId)
     }
   }
 
-  // 若最近无新写入且已有缓存，则直接复用（注意间隙宽限态超过 INTER_STEP_GRACE_MS 即自动失效，不沿用 90 秒窗口）
-  if (state && state.walCacheState && state.walCacheMtime === walMtimeMs && state.walCacheSize === walSize) {
-    if (state.walCacheState.running && (ageMs > RECENT_WAL_MS || (state.walCacheFromGrace && ageMs > INTER_STEP_GRACE_MS))) {
-      return { running: false, phase: 'idle', walMtimeMs, maxStepIdx: state.walCacheState.maxStepIdx }
+  // 检查后台任务日志目录最新修改时间：后台下载/编译任务长达数十分钟时 db-wal 可能静止但 task-*.log 仍在持续写入
+  let tasksDirMtime = 0
+  try {
+    const tDir = join(baseAntigravityDir(), 'brain', rawId, '.system_generated', 'tasks')
+    if (existsSync(tDir)) {
+      tasksDirMtime = statSync(tDir).mtimeMs
     }
-    return state.walCacheState
+  } catch {
+    tasksDirMtime = 0
   }
 
-  if (ageMs > 5 * 60_000) {
-    const idle: AntigravityLiveState = { running: false, phase: 'idle', walMtimeMs, maxStepIdx: 0 }
+  // 命中缓存：若此前存在真实 SQLite status=2 后台任务，每 1.2s 刷新一次 SQLite 与实时日志尾行；
+  // 若此前为空闲且 wal 与 tasks 目录均未变动，直接复用缓存避免反复打开 SQLite。
+  if (state && state.walCacheState && state.walCacheMtime === walMtimeMs && state.walCacheSize === walSize) {
+    const cachedLive = state.walCacheState
+    if (cachedLive.sqliteActive) {
+      if (now - state.walCacheCheckedAt < 1200) {
+        return cachedLive
+      }
+      // 超过 1.2s 后继续往下重查 SQLite 与实时 task-*.log 进度
+    } else if (cachedLive.running) {
+      if (ageMs > RECENT_WAL_MS || (state.walCacheFromGrace && ageMs > INTER_STEP_GRACE_MS)) {
+        return { running: false, sqliteActive: false, phase: 'idle', walMtimeMs, maxStepIdx: cachedLive.maxStepIdx, bgTasks: [] }
+      }
+      return cachedLive
+    } else if (tasksDirMtime <= state.walCacheCheckedAt) {
+      return cachedLive
+    }
+  }
+
+  const recentTasksActivity = tasksDirMtime > 0 && now - tasksDirMtime < 60 * 60_000
+  if (ageMs > 30 * 60_000 && !recentTasksActivity && !(state?.walCacheState?.sqliteActive)) {
+    const idle: AntigravityLiveState = { running: false, sqliteActive: false, phase: 'idle', walMtimeMs, maxStepIdx: 0, bgTasks: [] }
     if (state) {
       state.walCacheMtime = walMtimeMs
       state.walCacheSize = walSize
+      state.walCacheCheckedAt = now
       state.walCacheState = idle
       state.walCacheFromGrace = false
     }
@@ -749,32 +848,48 @@ function probeSqliteLiveState(rawId: string, state?: ParsedSessionState): Antigr
     let db: SqliteDbLike | null = null
     try {
       db = new DatabaseSync(dbPath, { readOnly: true })
-      const rows = db.prepare('SELECT idx, step_type, status FROM steps ORDER BY idx DESC LIMIT 8').all()
-      let running = false
-      let phase: 'idle' | 'thinking' | 'tool' = 'idle'
+      // 必须全表查询 WHERE status = 2，不能仅查最新 8 步：长耗时后台下载/命令步号可能远早于最新回复步！
+      const activeRows = db
+        .prepare('SELECT idx, step_type, status, task_details, step_payload FROM steps WHERE status = 2 ORDER BY idx DESC LIMIT 12')
+        .all()
+      const latestRows = db.prepare('SELECT idx, step_type, status FROM steps ORDER BY idx DESC LIMIT 3').all()
       let maxStepIdx = 0
-      let fromGrace = false
-      for (const r of rows) {
+      for (const r of latestRows) {
         const idx = Number(r.idx ?? 0)
         if (idx > maxStepIdx) maxStepIdx = idx
-        const st = Number(r.status ?? 0)
-        const stepType = Number(r.step_type ?? 0)
-        if (st === 2) {
-          running = true
-          // step_type 15 = PLANNER_RESPONSE（思考/规划），132 = GENERIC（工具执行）
-          phase = stepType === 15 ? 'thinking' : 'tool'
-          break
-        }
       }
+      let running = false
+      let sqliteActive = false
+      let phase: 'idle' | 'thinking' | 'tool' = 'idle'
+      let fromGrace = false
+      const bgTasks: AntigravityBgTask[] = []
+
+      if (activeRows.length > 0) {
+        running = true
+        sqliteActive = true
+        let hasThinking = false
+        for (const r of activeRows) {
+          const idx = Number(r.idx ?? 0)
+          if (idx > maxStepIdx) maxStepIdx = idx
+          const stepType = Number(r.step_type ?? 0)
+          if (stepType === 15) {
+            hasThinking = true
+          } else if (stepType === 132) {
+            bgTasks.push(extractBgTaskFromRow(rawId, r))
+          }
+        }
+        phase = bgTasks.length > 0 ? 'tool' : (hasThinking ? 'thinking' : 'tool')
+      }
+
       // 防御：若最新步刚提交 USER_INPUT（step_type=14）或刚结束工具步（step_type=132）且处于步骤衔接窗口内，判定仍处于思考间隙
       const terminalPlannerDone =
         state !== undefined
         && state.lastStepType === 'PLANNER_RESPONSE'
         && state.lastStepStatus === 'DONE'
         && !state.lastStepHasTools
-      if (!running && !terminalPlannerDone && ageMs < INTER_STEP_GRACE_MS && rows.length > 0) {
-        const latestType = Number(rows[0]!.step_type ?? 0)
-        const latestStatus = Number(rows[0]!.status ?? 0)
+      if (!running && !terminalPlannerDone && ageMs < INTER_STEP_GRACE_MS && latestRows.length > 0) {
+        const latestType = Number(latestRows[0]!.step_type ?? 0)
+        const latestStatus = Number(latestRows[0]!.status ?? 0)
         if (latestType === 14 || (latestType === 132 && latestStatus === 3)) {
           running = true
           phase = 'thinking'
@@ -793,10 +908,15 @@ function probeSqliteLiveState(rawId: string, state?: ParsedSessionState): Antigr
         phase = state.pendingToolIndices.length > 0 ? 'tool' : 'thinking'
         fromGrace = true
       }
-      const res: AntigravityLiveState = { running, phase, walMtimeMs, maxStepIdx }
+      let latestBgMtime = walMtimeMs
+      for (const bt of bgTasks) {
+        if (bt.logMtimeMs > latestBgMtime) latestBgMtime = bt.logMtimeMs
+      }
+      const res: AntigravityLiveState = { running, sqliteActive, phase, walMtimeMs: latestBgMtime, maxStepIdx, bgTasks }
       if (state) {
         state.walCacheMtime = walMtimeMs
         state.walCacheSize = walSize
+        state.walCacheCheckedAt = now
         state.walCacheState = res
         state.walCacheFromGrace = fromGrace
         if (running && !fromGrace) {
@@ -809,9 +929,11 @@ function probeSqliteLiveState(rawId: string, state?: ParsedSessionState): Antigr
       if (state && state.lastRunningTrueAt > 0 && now - state.lastRunningTrueAt < RUNNING_HYSTERESIS_MS) {
         return {
           running: true,
+          sqliteActive: state.walCacheState?.sqliteActive === true,
           phase: state.pendingToolIndices.length > 0 ? 'tool' : 'thinking',
           walMtimeMs,
           maxStepIdx: state.walCacheState?.maxStepIdx ?? 0,
+          bgTasks: state.walCacheState?.bgTasks ?? [],
         }
       }
       // 锁冲突或旧版 Node 无 node:sqlite 时回退到时间窗启发式
@@ -836,15 +958,18 @@ function probeSqliteLiveState(rawId: string, state?: ParsedSessionState): Antigr
     )
   const fallback: AntigravityLiveState = {
     running: heuristicRunning,
+    sqliteActive: false,
     phase: heuristicRunning
       ? (state?.pendingToolIndices.length ? 'tool' : 'thinking')
       : 'idle',
     walMtimeMs,
     maxStepIdx: 0,
+    bgTasks: [],
   }
   if (state) {
     state.walCacheMtime = walMtimeMs
     state.walCacheSize = walSize
+    state.walCacheCheckedAt = now
     state.walCacheState = fallback
     state.walCacheFromGrace = true
   }
@@ -1476,6 +1601,7 @@ export function readAntigravityTranscript(rawId: string): AntigravityTranscriptS
       lastEventTime: 0,
       walCacheMtime: 0,
       walCacheSize: 0,
+      walCacheCheckedAt: 0,
       walCacheState: null,
       walCacheFromGrace: false,
       lastRunningTrueAt: 0,
@@ -1582,21 +1708,42 @@ export function readAntigravityTranscript(rawId: string): AntigravityTranscriptS
           })
         }
       }
-      const hasRunningTool = tail.tools?.some((t) => t.status === 'run') === true
-      if (live.phase === 'tool' && !hasRunningTool) {
+      if (live.bgTasks.length > 0) {
         if (!tail.tools) tail.tools = []
-        if (tail.tools.length > 0) {
-          tail.tools[tail.tools.length - 1]!.status = 'run'
-        } else {
-          tail.tools.push({
-            id: `ag-live-${String(live.maxStepIdx)}`,
-            name: 'tool',
-            summary: state.liveFocus || '正在执行工具步骤…',
-            status: 'run',
-          })
+        const prefix = live.bgTasks.length > 1 ? `${String(live.bgTasks.length)} 个后台任务 · ` : ''
+        for (const bt of live.bgTasks) {
+          const lineSummary = bt.lastLine ? `${bt.summary} · ${bt.lastLine}` : bt.summary
+          const displaySummary = `${prefix}${lineSummary}`.slice(0, 160)
+          const existing = tail.tools.find((t) => t.id === bt.id)
+          if (existing) {
+            existing.status = 'run'
+            existing.summary = displaySummary
+          } else {
+            tail.tools.push({
+              id: bt.id,
+              name: '后台命令行',
+              summary: displaySummary,
+              status: 'run',
+            })
+          }
         }
-      } else if (live.phase === 'thinking' && (!tail.thinking || tail.thinking.trim() === '')) {
-        tail.thinking = state.liveFocus ? `${state.liveFocus}…` : '正在思考分析…'
+      } else {
+        const hasRunningTool = tail.tools?.some((t) => t.status === 'run') === true
+        if (live.phase === 'tool' && !hasRunningTool) {
+          if (!tail.tools) tail.tools = []
+          if (tail.tools.length > 0) {
+            tail.tools[tail.tools.length - 1]!.status = 'run'
+          } else {
+            tail.tools.push({
+              id: `ag-live-${String(live.maxStepIdx)}`,
+              name: 'tool',
+              summary: state.liveFocus || '正在执行工具步骤…',
+              status: 'run',
+            })
+          }
+        } else if (live.phase === 'thinking' && (!tail.thinking || tail.thinking.trim() === '')) {
+          tail.thinking = state.liveFocus ? `${state.liveFocus}…` : '正在思考分析…'
+        }
       }
     }
   }
@@ -1629,6 +1776,8 @@ export function readAntigravityTranscript(rawId: string): AntigravityTranscriptS
     },
     model: effectiveModel,
     running: effectiveRunning,
+    sqliteActive: live.sqliteActive,
+    bgTaskCount: live.bgTasks.length,
     phase: effectiveRunning ? (live.phase === 'idle' && bridgeHint?.toolName ? 'tool' : live.phase) : 'idle',
     terminalSettled,
     updatedAt: effectiveRunning

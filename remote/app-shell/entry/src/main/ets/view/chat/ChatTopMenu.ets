@@ -64,10 +64,19 @@ export struct ChatMenuPopup {
         { id: 'files', label: '工作区文件' },
         { id: 'git', label: 'Git 变更与对比' },
         { id: 'terminal', label: '远程终端' },
+        { id: 'rd', label: '远程桌面' },
         { id: 'preview', label: '本机端口预览' },
         { id: 'team', label: '智能体团队' }
       ];
       sections.push({ title: '远控工作台', items: workbenchItems });
+    } else {
+      const extWorkbench: PopupItem[] = [
+        { id: 'rd', label: '远程桌面' },
+        { id: 'files', label: '工作区文件' },
+        { id: 'git', label: 'Git 变更与对比' },
+        { id: 'terminal', label: '远程终端' }
+      ];
+      sections.push({ title: '远控工作台', items: extWorkbench });
     }
     sections.push({ title: '预设与控制台', items: consoleItems });
     sections.push({ title: '会话管理', items: sessionItems });
@@ -76,7 +85,7 @@ export struct ChatMenuPopup {
 
   private handleSelect(id: string): void {
     this.onDismiss();
-    if (id === 'files' || id === 'git' || id === 'terminal' || id === 'preview' ||
+    if (id === 'files' || id === 'git' || id === 'terminal' || id === 'rd' || id === 'preview' ||
       id === 'team' || id === 'plugins' || id === 'schedules') {
       this.onOpenExtras(id);
       return;

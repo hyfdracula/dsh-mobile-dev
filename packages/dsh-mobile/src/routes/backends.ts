@@ -289,7 +289,9 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
     const buildSnapshotFingerprint = (merged: readonly ChatMessage[], isRunning: boolean): string => {
       const tail = merged.length > 0 ? merged[merged.length - 1] : undefined
       const toolsSig = tail?.tools
-        ? tail.tools.map((t) => `${t.id}:${t.name}:${t.status}:${String(t.summary.length)}`).join(',')
+        ? tail.tools.map((t) => t.status === 'run'
+          ? `${t.id}:${t.name}:${t.status}:${t.summary.slice(-36)}`
+          : `${t.id}:${t.name}:${t.status}:${String(t.summary.length)}`).join(',')
         : ''
       const turnSig = tail?.turn ? `${tail.turn.status}:${String(tail.turn.tokensOut)}` : ''
       const ask = driver.getAsk(rawId).pending

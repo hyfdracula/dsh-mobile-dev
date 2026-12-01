@@ -41,6 +41,18 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.2.18',
+    date: '2026-12-01',
+    channel: 'dev',
+    summary: '新增首页顶栏直达的远程桌面控制（阶段一 E2EE 增强版）并同步展示 Antigravity 后台命令行实时运行状态',
+    items: [
+      '新增零依赖 E2EE 远程桌面控制（电脑端默认关闭，需在电脑端 DSH 设置 -> Agent Mobile 中显式开启「允许远程桌面」，不开放重启电脑与强杀进程）：首页会话列表顶栏新增直达圆钮，聊天页右上角「··· -> 远控工作台」同步开放全引擎入口',
+      '电脑端网关采用一次预编译缓存的原生 .NET 4.x 双线程助手（独立抓帧线程与 STA 控制线程并发解耦），支持 Per-Monitor DPI v2 多显示器切换、64 位采样哈希静帧零流量跳过、交互期自适应爆发提速、双向剪贴板同步与顶层可见窗口一键切前台',
+      '鸿蒙端远程桌面支持默认锁定防误触、触控板指针模式与直接触控模式双模切换、双指缩放与滚轮互斥、真横屏全屏与可折叠悬浮工具胶囊、锁屏/UAC 安全桌面提示、2 分钟空闲自动退出及 LTPO 零拉档安全更新',
+      '修复 Antigravity 桌面端存在后台下载或长耗时命令行任务（桌面显示「N tasks running」）时手机端误显静止空闲的问题：全表扫描 SQLite 运行中步骤、取消误覆盖并实时回传后台命令行任务摘要与最新日志输出尾行',
+    ],
+  },
+  {
     version: 'v3.2.17',
     date: '2026-12-01',
     channel: 'dev',

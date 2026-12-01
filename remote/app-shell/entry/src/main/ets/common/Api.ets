@@ -5,6 +5,7 @@ import { LinkLog } from './LinkLog';
 import { AgentConfigApi } from './api/AgentConfigApi';
 import { DeviceApi } from './api/DeviceApi';
 import { HostFsApi } from './api/HostFsApi';
+import { RdApi } from './api/RdApi';
 import { SessionApi } from './api/SessionApi';
 
 import {
@@ -67,6 +68,14 @@ import {
   PushRegisterResp,
   PushStatusResp,
   PushTestResp,
+  RdClipResp,
+  RdFrameResp,
+  RdInfoResp,
+  RdInputBody,
+  RdMonitor,
+  RdOkResp,
+  RdWindowItem,
+  RdWindowsResp,
   QueueImage,
   QueueTextBody,
   QueuedItem,
@@ -173,7 +182,15 @@ export {
   PushRegisterBody,
   PushRegisterResp,
   PushStatusResp,
-  PushTestResp
+  PushTestResp,
+  RdMonitor,
+  RdInfoResp,
+  RdFrameResp,
+  RdInputBody,
+  RdClipResp,
+  RdWindowItem,
+  RdWindowsResp,
+  RdOkResp
 } from './ApiTypes';
 
 /**
@@ -595,5 +612,49 @@ export class Api extends ApiTransport {
 
   loopbackUrl(port: number, subPath: string = '/'): string {
     return HostFsApi.loopbackUrl(this, port, subPath);
+  }
+
+  async rdInfo(): Promise<RdInfoResp> {
+    return await RdApi.info(this);
+  }
+
+  async rdFrame(display: number, scale: number, q: number, hash: string = ''): Promise<RdFrameResp> {
+    return await RdApi.frame(this, display, scale, q, hash);
+  }
+
+  async rdInput(body: RdInputBody): Promise<boolean> {
+    return await RdApi.input(this, body);
+  }
+
+  async rdMouse(display: number, mop: string, x: number, y: number, delta: number = 0): Promise<boolean> {
+    return await RdApi.mouse(this, display, mop, x, y, delta);
+  }
+
+  async rdKeys(keys: string[]): Promise<boolean> {
+    return await RdApi.keys(this, keys);
+  }
+
+  async rdText(text: string, paste: boolean = false): Promise<boolean> {
+    return await RdApi.text(this, text, paste);
+  }
+
+  async rdClipboardGet(): Promise<RdClipResp> {
+    return await RdApi.clipboardGet(this);
+  }
+
+  async rdClipboardSet(text: string, paste: boolean = false): Promise<boolean> {
+    return await RdApi.clipboardSet(this, text, paste);
+  }
+
+  async rdWindows(): Promise<RdWindowsResp> {
+    return await RdApi.windows(this);
+  }
+
+  async rdFocusWindow(hwnd: string): Promise<boolean> {
+    return await RdApi.focusWindow(this, hwnd);
+  }
+
+  async rdStop(): Promise<void> {
+    await RdApi.stop(this);
   }
 }

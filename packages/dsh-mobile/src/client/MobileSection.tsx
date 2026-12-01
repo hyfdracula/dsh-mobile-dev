@@ -100,6 +100,7 @@ interface PanelState {
   publicUrl: string
   answerMode: AnswerMode
   allowTerminal: boolean
+  allowRemoteDesktop?: boolean
   previewPorts: number[]
   lan: string[]
   alts?: string[]
@@ -1546,6 +1547,20 @@ export function MobileSection(): ReactNode {
               on={state?.allowTerminal !== false}
               disabled={busy === 'allowTerminal'}
               onChange={(next) => { void patch('allowTerminal', { allowTerminal: next }) }}
+            />
+          )}
+        />
+
+        <Hairline />
+
+        <SettingRow
+          title="允许远程桌面"
+          desc="默认关闭；开启后允许已授权手机查看并操控本机屏幕、剪贴板与窗口切换"
+          right={(
+            <Toggle
+              on={state?.allowRemoteDesktop === true}
+              disabled={busy === 'allowRemoteDesktop'}
+              onChange={(next) => { void patch('allowRemoteDesktop', { allowRemoteDesktop: next }) }}
             />
           )}
         />

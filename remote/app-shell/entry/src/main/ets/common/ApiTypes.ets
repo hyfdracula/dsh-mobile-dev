@@ -597,6 +597,7 @@ export interface ApiInfo {
   plan?: boolean;
   commands?: boolean;
   webConsole?: boolean;
+  remoteDesktop?: boolean;
 }
 
 export interface SessionsResp {
@@ -735,6 +736,7 @@ export interface InfoResp {
   plan?: boolean;
   commands?: boolean;
   webConsole?: boolean;
+  remoteDesktop?: boolean;
 }
 
 export interface RawResult {
@@ -1223,4 +1225,82 @@ export interface AnswerModeBody {
 export interface AnswerModeResp {
   ok?: boolean;
   mode?: string;
+}
+
+export interface RdMonitor {
+  index: number;
+  label: string;
+  primary: boolean;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface RdInfoResp {
+  ok?: boolean;
+  enabled?: boolean;
+  code?: string;
+  error?: string;
+  platform?: string;
+  monitors?: RdMonitor[];
+  primary?: number;
+  w?: number;
+  h?: number;
+  secureDesktop?: boolean;
+}
+
+export interface RdFrameResp {
+  ok?: boolean;
+  unchanged?: boolean;
+  code?: string;
+  error?: string;
+  hash?: string;
+  display?: number;
+  w?: number;
+  h?: number;
+  fw?: number;
+  fh?: number;
+  scale?: number;
+  cx?: number;
+  cy?: number;
+  b64?: string;
+  ms?: number;
+}
+
+export interface RdInputBody {
+  mop?: string;
+  display?: number;
+  x?: number;
+  y?: number;
+  delta?: number;
+  keys?: string[];
+  text?: string;
+  paste?: boolean;
+}
+
+export interface RdClipResp {
+  ok?: boolean;
+  text?: string;
+  length?: number;
+  error?: string;
+}
+
+export interface RdWindowItem {
+  hwnd: string;
+  title: string;
+  process: string;
+  active: boolean;
+  minimized: boolean;
+}
+
+export interface RdWindowsResp {
+  ok?: boolean;
+  windows?: RdWindowItem[];
+  error?: string;
+}
+
+export interface RdOkResp {
+  ok?: boolean;
+  error?: string;
 }
