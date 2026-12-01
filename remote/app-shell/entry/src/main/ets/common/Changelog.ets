@@ -41,6 +41,18 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.2.17',
+    date: '2026-12-01',
+    channel: 'dev',
+    summary: '修复反复点击输入框「+」错位、流光全面调清新并新增独立开关、根治旧会话误显「刚刚」',
+    items: [
+      '修复反复点击输入框「+」号时内部空间与文字错乱的问题：为流光画布改用零高度溢出容器彻底消除与 Stack 高度互相撑开的反馈环，移除附加菜单冲突的双重进出场转场并固定文本域 flexShrink(0)，展开附加菜单时不再污染静息态列表底距',
+      '全面重调 5 套思考流光配色为清透清新色系（冰川晴空 / 薄荷青柠 / 晨曦蜜桃 / 晴岚薰衣草 / 淡樱微风）并柔和降低内层浓度，保持玻璃轻盈通透感',
+      '在「设置 -> 外观与交互」新增「思考流光」独立开关，支持零重启随时开启或关闭输入框思考流光动效并持久化保存',
+      '根治会话列表大量历史卡片误显「刚刚」的缺陷：修复网关扫描空闲 Antigravity 会话时 SQLite 只读访问刷新 -wal 文件 mtime 导致 updatedAt 被污染为当前时刻的问题，同时为会话列表接入每 30 秒轻量时钟同步自动推进相对时间标签',
+    ],
+  },
+  {
     version: 'v3.2.16',
     date: '2026-12-01',
     channel: 'dev',

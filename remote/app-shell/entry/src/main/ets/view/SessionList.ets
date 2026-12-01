@@ -175,6 +175,11 @@ export struct SessionList {
       if (AppStorage.get<boolean>('appFg') === false) {
         return;
       }
+      // 每 30 秒刷新一次列表卡片相对时间标签（刚刚 -> 1 分钟前 -> …），防止停留首页时时间凝固
+      const tickBucket: number = Math.floor(Date.now() / 30000);
+      if (AppStorage.get<number>('clockMinTick') !== tickBucket) {
+        AppStorage.setOrCreate('clockMinTick', tickBucket);
+      }
       const tab: number | undefined = AppStorage.get<number>('shellTab');
       if (tab !== undefined && tab !== 0) {
         return;

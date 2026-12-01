@@ -1415,7 +1415,11 @@ export function probeAntigravityDiskActivity(rawId: string): {
   } catch {
     trExists = false
   }
-  const updatedAt = Math.max(trMtime, live.walMtimeMs, cached?.lastEventTime ?? 0)
+  // 仅在会话真实运行中才计入 SQLite -wal mtime；空闲会话只读打开 SQLite 时 Windows/WAL 也会刷新 -wal mtime，
+  // 若直接计入会导致所有被扫描到的历史会话 updatedAt 被污染为当前时刻（列表误显「刚刚」）。
+  const updatedAt = live.running
+    ? Math.max(trMtime, live.walMtimeMs, cached?.lastEventTime ?? 0)
+    : Math.max(trMtime, cached?.lastEventTime ?? 0)
   const cacheFresh = Boolean(cached && (!trExists || trMtime <= cached.fileMtimeMs))
   return {
     exists: trExists || live.walMtimeMs > 0,
@@ -1627,7 +1631,9 @@ export function readAntigravityTranscript(rawId: string): AntigravityTranscriptS
     running: effectiveRunning,
     phase: effectiveRunning ? (live.phase === 'idle' && bridgeHint?.toolName ? 'tool' : live.phase) : 'idle',
     terminalSettled,
-    updatedAt: Math.max(state.fileMtimeMs, live.walMtimeMs, state.lastEventTime),
+    updatedAt: effectiveRunning
+      ? Math.max(state.fileMtimeMs, live.walMtimeMs, state.lastEventTime)
+      : (state.lastEventTime > 0 ? state.lastEventTime : state.fileMtimeMs),
     preview: lastPreviewText(outMessages),
   }
 }

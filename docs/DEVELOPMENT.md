@@ -227,9 +227,9 @@
     - **现象**：旧版快照缓存容量偏小、无法查看或按单条对话删除缓存，且缺少大对话快速导航工具。
     - **根因与解法**：`Cache.ets` 扩容至 `KEEP = 300` 会话、`MAX_MSGS = 3000` 常规消息与 `MAX_FULL_MSGS = 12000` 完整离线缓存，并落盘 `title`/`backend`/`fullCached` 元数据；`StoragePage.ets` 新增「按会话管理缓存」展示每条对话的引擎、离线标记、消息数与体积并支持单条删除；`ChatPage.ets` 顶栏菜单新增「下载全部历史缓存」（自动向前分页拉满）与「消息地图」（`MessageMapSheet.ets`，必须挂载在独立 `0x0` `Row` 的 `.bindSheet` 锚点上防链式覆盖）。
 
-24. **`.overlay(CustomBuilder)` + `animateTo(iterations: -1)` 导致思考流光被父状态刷新打断锁死静止坑**
-    - **现象**：将 `AiFlowGlow` 挂在输入框 `.overlay(this.composerGlowOverlay())` 内并使用 `animateTo({ iterations: -1 })` 驱动时，聊天页在思考期间高频刷态（`dotOn`、上下文百分比、任务步骤更新等）会导致父节点重算 `.overlay()` 并把子组件最终 `@State` 值重新推给 FrameNode，直接打断无限循环动画并永久锁死在终态（甚至 `opacity: 0` 消失，实测帧差 `0.0`）。
-    - **根因与解法**：彻底废除 `.overlay()` 与 `animateTo(iterations: -1)`，将 `AiFlowGlow.ets` 升级为原生 `Canvas` + `@kit.ArkGraphics2D` `displaySync` 帧同步渲染（显式绑定 `setExpectedFrameRateRange({ min: 0, max: 60, expected: 30 })`，切后台 `appFg === false` 自动 `stop()` 停帧、回前台续播），并在 `ChatPage.ets` 中作为输入框真实 `Stack` 底层节点挂载（高度由内容 `Column.onAreaChange` 同步至 `composerH`，绝不撑爆容器且文字锐利无遮挡）；5 套深浅双标定配色 × 5 种液态流体动效（双边游弋极光 / 同心水波涟漪 / 斜向焦散扫光 / 液态极光波浪 / 双轨环绕追光）+ 旋转棱彩流光描边均经多帧像素差实测连续流动。
+24. **`.overlay(CustomBuilder)` + `animateTo(iterations: -1)` 导致思考流光锁死静止与连点 `+` 撑爆输入框坑**
+    - **现象**：① 将 `AiFlowGlow` 挂在输入框 `.overlay(this.composerGlowOverlay())` 内并使用 `animateTo({ iterations: -1 })` 驱动时，聊天页在思考期间高频刷态（`dotOn`、上下文百分比、任务步骤更新等）会导致父节点重算 `.overlay()` 并把子组件终态 `@State` 重新推给 FrameNode，直接打断无限循环动画并永久锁死在终态（甚至 `opacity: 0` 消失，实测帧差 `0.0`）；② 若直接把 `AiFlowGlow.height(this.composerH)` 放进 `Stack`，在快速连点 `+` 展开/收起工具面板时，旧 `composerH` 与 `Column.onAreaChange` 形成高度反馈回路，再叠加 `ComposerPlusMenu` 的 `.transition(Motion.panelTransition)` 与外层 `animateTo` 双重转场冲突以及 `inputH` 被展开高度污染，会导致输入框高度卡死、空间异常与文字错位。
+    - **根因与解法**：彻底废除 `.overlay()` 与 `animateTo(iterations: -1)`，将 `AiFlowGlow.ets` 升级为原生 `Canvas` + `@kit.ArkGraphics2D` `displaySync` 帧同步渲染（显式绑定 `setExpectedFrameRateRange({ min: 0, max: 60, expected: 30 })`，切后台 `appFg === false` 自动 `stop()` 停帧、回前台续播），并在 `ChatPage.ets` 中包入 `.height(0).clip(false).hitTestBehavior(HitTestMode.None)` 零高度容器挂载于输入框 `Stack` 底层（由外层 `Stack` `.clip(true).borderRadius(Tokens.rCard)` 裁剪），对 `Stack` 测量高度贡献恒为 `0vp`；同步仅在 `!this.composerExpanded && !this.attachOn` 时更新 `inputH`、移除 `ComposerPlusMenu.ets` 冗余 `.transition(...)`、对 `+` / `/` 切换采用无过冲 `Motion.std`（`190ms`）并为 `TextArea` 行加 `.flexShrink(0)`；5 套深浅双标定配色全面校准为清新通透淡彩（冰川晴空 / 薄荷青柠 / 晨曦蜜桃 / 晴岚薰衣草 / 淡樱微风）× 5 种液态流体动效，并在「设置 -> 外观与交互」提供独立开关 `思考流光`（持久化键 `flowGlowOn`，经 `AppStorage` 零重启实时生效）。
 
 25. **思考跳动三点触发 LTPO 屏幕飙升 72Hz/90Hz 刷新率跃迁坑**
     - **现象**：对话思考期间 `TypingBubble` 每 `280ms` 切换亮起的三个圆点导致 LTPO 屏幕反复拉高至 `72Hz/90Hz`，增加耗电与刷新率抖动。
@@ -247,7 +247,7 @@
       - ③ `ChatPage.send()` 在捕获非 4xx 传输/超时异常后、弹出失败提示前，先静默等待 `550ms` 拉取服务端最新消息与队列做送达对账（`hasDeliveredMessageInSnapshot`），已送达则静默按成功落盘；
       - ④ 外部引擎（如 Antigravity）在用户气泡末尾附加 `\n[已附带 N 张图片]` 且不填 `images[]`，导致 `Outbox.settle()` 精确字符串比对永远失败并滞留 `未发出 1`；现由 `normalizeOutboxCompareText()` 剥离手机头与附件尾标做归一化前缀对账，并由 `reconcileOutboxItems()` 解析 `[已附带 N 张图片]` 计数补全纯图消息核销。
 
-### 5.2 Windows 电脑端网关与多引擎二十三大深坑
+### 5.2 Windows 电脑端网关与多引擎二十四大深坑
 
 1. **Windows CLI 子进程派生与进程树清理坑**
    - Windows 下 npm 全局命令多为 `.cmd` / `.ps1` 批处理包装，直接 `child_process.spawn('claude', ...)` 会报 `ENOENT` 或 `EINVAL`；所有外部 CLI 必须经 `gateway/src/backends/process-util.ts` 的 `resolveCliCommand` 解析真实入口并经 `spawnCli` 启动，中断或超时回收必须调用 `killProcessTree`（`taskkill /T /F`）清理整棵子进程树。
@@ -350,6 +350,10 @@
 23. **Cloudflare `feedback-worker` 接入 MeoW 新工单推送的 `category` 长度上限坑**
     - **现象**：在 `feedback-worker/src/worker.ts` 通过 `ctx.waitUntil` 异步调用 MeoW 接口推送新工单提醒时，传入较长英文分类名（如 19 字符）返回 `HTTP 400: 分类名不能超过10个字`。
     - **根因与解法**：MeoW 服务端对 `category` 字段有硬性 10 字符上限，统一改为 `'用户反馈'`（4 字符）；MeoW 昵称与 API Key 严格通过 Cloudflare Worker Secrets（`MEOW_NICKNAME` / `MEOW_API_KEY`）注入，绝不写入仓库源码或 `wrangler.toml`。
+
+24. **Antigravity 只读打开 SQLite WAL 污染空闲会话时间戳导致卡片误显「刚刚」坑**
+    - **现象**：部分已结束数小时甚至数天的 Antigravity 历史会话，在手机会话列表上卡片时间反复显示为「刚刚」。
+    - **根因与解法**：在 SQLite WAL 模式下，网关只读打开历史会话的 `conversations/<id>.db` 时，系统会刷新伴生 `-wal` 文件的 `mtime` 至当前时刻；此前 `antigravity-transcript.ts` 的 `probeAntigravityDiskActivity()` 与 `readAntigravityTranscript()` 无条件将 `live.walMtimeMs` 纳入 `Math.max(...)` 计算 `updatedAt`，导致旧空闲会话每次被探测都被刷成「刚刚」。现严格限定仅在 `live.running === true`（或 `effectiveRunning === true`）的真实活跃运行态才纳入 `live.walMtimeMs`，空闲会话一律使用真实转录与历史事件时间戳；客户端 `SessionList.ets` 与 `SessionTile.ets` 同步新增前台每 `30s` 刷新的 `clockMinTick` 时钟键，保证停留列表页时相对时间标签（`刚刚 -> 1 分钟前 -> ...`）自动推进。
 
 ---
 

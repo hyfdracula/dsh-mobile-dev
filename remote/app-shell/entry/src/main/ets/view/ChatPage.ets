@@ -123,6 +123,7 @@ export struct ChatPage {
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('flowGlowOn') flowGlowOn: boolean = true;
   @StorageLink('enterSend') enterSend: boolean = true;
   @StorageLink('compactHistory') @Watch('onCompactHistoryChange') compactHistory: boolean = false;
   @StorageLink('textScale') textScale: number = 1;
@@ -392,7 +393,7 @@ export struct ChatPage {
   }
 
   private isComposerFlowActive(): boolean {
-    return this.running && Motion.isVivid(this.motionMode);
+    return this.running && this.flowGlowOn;
   }
 
   /** 将长草稿输入框光标与视口滚动至最后一行，避免重进后只看见第一行。 */
@@ -3299,15 +3300,21 @@ export struct ChatPage {
               }
 
               Stack({ alignContent: Alignment.TopStart }) {
-                // 底层：AI 思考中 25 组合 Canvas + displaySync 30fps 液态流光（作为真实 Stack 底层节点，彻底规避 .overlay 打断动画并保证文字锐利清晰）
-                if (this.isComposerFlowActive()) {
-                  AiFlowGlow({
-                    boxH: this.composerH,
-                    radius: Tokens.rCard,
-                    glowOpacity: 0.94,
-                    variant: this.flowVariant
-                  })
+                // 底层：零高度溢出容器承接 Canvas 流光，绝不参与 Stack 高度撑开，彻底消除反复点「+」时的高度反馈环与空白错位
+                Column() {
+                  if (this.isComposerFlowActive()) {
+                    AiFlowGlow({
+                      boxH: this.composerH,
+                      radius: Tokens.rCard,
+                      glowOpacity: 0.78,
+                      variant: this.flowVariant
+                    })
+                  }
                 }
+                .width('100%')
+                .height(0)
+                .clip(false)
+                .hitTestBehavior(HitTestMode.None)
 
                 // 顶部细腻晶体棱线
                 if (this.hdsOn) {
@@ -3493,7 +3500,7 @@ export struct ChatPage {
                       if (prev === '' && v === '/') {
                         this.slashOpened = true;
                         void this.loadHostCommands();
-                        this.getUIContext().animateTo(Motion.moveOpts(this.motionMode), () => {
+                        this.getUIContext().animateTo({ duration: 190, curve: Motion.std }, () => {
                           this.attachOn = true;
                         });
                       } else if (this.slashOpened && (!v.startsWith('/') || v.indexOf(' ') >= 0 || v.indexOf('\n') >= 0)) {
@@ -3534,6 +3541,7 @@ export struct ChatPage {
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Top)
+                .flexShrink(0)
 
                 Row() {
                   if (this.sessionCaps().goalMode || this.ctx !== null) {
@@ -3591,12 +3599,13 @@ export struct ChatPage {
                     hasContent: this.draft.trim() !== '' || this.hasPend(),
                     attachOn: this.attachOn,
                     onToggleAttach: (): void => {
-                      if (!this.attachOn) {
+                      const nextOn: boolean = !this.attachOn;
+                      if (nextOn) {
                         void this.loadHostCommands();
                       }
                       this.slashOpened = false;
-                      this.getUIContext().animateTo(Motion.moveOpts(this.motionMode), () => {
-                        this.attachOn = !this.attachOn;
+                      this.getUIContext().animateTo({ duration: 190, curve: Motion.std }, () => {
+                        this.attachOn = nextOn;
                       });
                     },
                     onSendNormal: (): void => { void this.send(false); },
@@ -3616,7 +3625,8 @@ export struct ChatPage {
                 if (h > 0 && Math.abs(h - this.composerH) > 0.5) {
                   this.composerH = h;
                 }
-                if (!this.composerExpanded && h > 0 && Math.abs(h - this.inputH) > 1) {
+                // 展开附加菜单或长文编辑时不覆盖静息态 inputH，防止列表底部留白与沉底球高度跳变
+                if (!this.composerExpanded && !this.attachOn && h > 0 && Math.abs(h - this.inputH) > 1) {
                   this.inputH = h;
                 }
               })

@@ -569,6 +569,8 @@ struct Index {
       const wmc: string = p.getSync('wcMobileCompat', '1') as string;
       const wmp: string = p.getSync('wcAutoDismissPromo', '0') as string;
       const mm: string = p.getSync('motionMode', MOTION_VIVID) as string;
+      const fg: string = p.getSync('flowGlowOn', '1') as string;
+      AppStorage.setOrCreate('flowGlowOn', fg !== '0');
       const b: string = p.getSync('base', DEFAULT_BASE) as string;
       const t: string = p.getSync('token', DEFAULT_TOKEN) as string;
       const sec: string = Secret.load();
@@ -611,6 +613,8 @@ struct Index {
       const wmc = await p.get('wcMobileCompat', '1') as string;
       const wmp = await p.get('wcAutoDismissPromo', '0') as string;
       const mm = await p.get('motionMode', MOTION_VIVID) as string;
+      const fg = await p.get('flowGlowOn', '1') as string;
+      AppStorage.setOrCreate('flowGlowOn', fg !== '0');
       const b = await p.get('base', DEFAULT_BASE) as string;
       const t = await p.get('token', DEFAULT_TOKEN) as string;
       const sec: string = Secret.load();

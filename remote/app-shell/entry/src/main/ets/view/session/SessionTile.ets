@@ -46,8 +46,16 @@ export struct SessionTile {
   @StorageLink('themeDark') themeDark: boolean = true;
   @StorageLink('marksVer') marksVer: number = 0;
   @StorageLink('unreadVer') unreadVer: number = 0;
+  @StorageLink('clockMinTick') clockMinTick: number = 0;
   @State private menuOn: boolean = false;
   private menuAt: number = 0;
+
+  private updatedAgoText(): string {
+    if (this.clockMinTick < 0) {
+      return '';
+    }
+    return ago(this.row.updatedAt);
+  }
 
   private isUnread(): boolean {
     if (this.unreadVer < 0) {
@@ -258,7 +266,7 @@ export struct SessionTile {
         .alignItems(VerticalAlign.Center)
 
         Row() {
-          Text(ago(this.row.updatedAt))
+          Text(this.updatedAgoText())
             .fontSize(Tokens.fsFoot)
             .fontColor(Tokens.dim2)
           if (this.row.cwd.trim() !== '') {
