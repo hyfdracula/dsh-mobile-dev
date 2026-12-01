@@ -41,6 +41,19 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.3.0',
+    date: '2026-12-02',
+    channel: 'release',
+    summary: 'v3.2 -> v3.3 跨中版本汇总：多 Agent 桥接与自定义 ACP、OpenClaw/DevEco Code 接入、E2EE 远程桌面、25 组合原生 Canvas 思考流光、消息地图与全链路可靠性加固',
+    items: [
+      '多 Agent 桥接平台与新引擎全面拓展：解除引擎数量限制，新增 OpenClaw、DevEco Code 与通用自定义 ACP 智能体（内置 Gemini CLI / Qwen Code / Goose / Kimi CLI 模板）；新增本机回环 Bridge 总线、远程高危工具审批及四大引擎配套插件一键管理；打通 Antigravity 官方 UI Sidecar + agentapi / ConversationService 实时双向同步与后台命令行实时进度显示，全面开放外部引擎待发队列与会话生命周期管理。',
+      '新增零依赖 E2EE 远程桌面控制：电脑端默认关闭且不开放关机/强杀高危操作，首页顶栏与聊天页菜单直达；网关一次预编译缓存原生 .NET 4.x 双线程助手，支持多显示器切换、64 位像素哈希静帧零流量跳过、双向剪贴板与顶层窗口切前台；鸿蒙端支持默认锁定防误触、触控板/直触双模、双指缩放、真横屏全屏与 2 分钟空闲自动退出。',
+      '聊天交互与旗舰视觉动效深度重塑：基于原生 Canvas + displaySync 30fps 重构 5 套清新淡彩 × 5 种液态动效 = 25 组合思考流光（附独立开关与 LTPO 省电锁帧）；新增原地液态玻璃长文编辑、聊天顶栏横扫切会话、消息地图搜索跳转与全量离线历史缓存管理；升级深浅模式 GPU 帧快照平滑溶解切换、全站移除顶部发雾遮罩、首帧零顶闪置底、键盘气泡无限次物理耦合及已完成任务卡右滑清除。',
+      '严格终结态通知与动态上下文窗口：引入结构化终结态校验与确定性 turnKey 去重根治中间步骤误推，修复远程推送进入聊天后状态栏图标与桌面角标残留，网关推送目标实行双重去重、30 天僵尸清理与并行投递；实时读取模型动态上下文上限（原生支持 1M 上下文窗口）。',
+      '发送零丢草稿、大图智能压缩与公网隧道抗抖动：仅在服务端受理后清空草稿与附件并将 Outbox 扩至 24 MB、附件通道扩至 36 MB；超 600 KB 非 GIF 原图自动智能压缩并按负载放宽读超时；过滤 Clash/Mihomo 等虚拟 TUN 网卡与 IPv6 ULA 死地址，客户端配对与 E2EE 通道遇到瞬时 502/503/504 或断流自动退避自愈重试。',
+    ],
+  },
+  {
     version: 'v3.2.19',
     date: '2026-12-02',
     channel: 'dev',
