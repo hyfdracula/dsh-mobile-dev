@@ -76,9 +76,17 @@ export struct HeaderTitleCapsule {
   /** 'lan' | 'wan' | 'offline' */
   @Prop linkState: string = 'lan';
   @Prop immersive: boolean = true;
+  /** 左右轻扫切换相邻会话时的预览标题 */
+  @Prop prevSessionTitle: string = '';
+  @Prop nextSessionTitle: string = '';
   onTap: () => void = () => {};
+  /** dir: -1 切换上一条会话，+1 切换下一条会话 */
+  onSwitchSession: (dir: number) => void = () => {};
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = true;
+  @State private dragX: number = 0;
+  private swipeArmed: boolean = false;
+  private justSwipedAt: number = 0;
 
   private useImmersive(): boolean {
     return this.immersive && this.hdsOn && Mat.isImmersiveReady();
@@ -94,6 +102,36 @@ export struct HeaderTitleCapsule {
     return Tokens.accent;
   }
 
+  private dragPreviewHint(): string {
+    if (this.dragX >= 8) {
+      return this.prevSessionTitle !== '' ? ('上一会话 · ' + this.prevSessionTitle) : '已是首条会话';
+    }
+    if (this.dragX <= -8) {
+      return this.nextSessionTitle !== '' ? ('下一会话 · ' + this.nextSessionTitle) : '已是末条会话';
+    }
+    return '';
+  }
+
+  private dragTargetAvailable(dir: number): boolean {
+    if (dir < 0) {
+      return this.prevSessionTitle !== '';
+    }
+    if (dir > 0) {
+      return this.nextSessionTitle !== '';
+    }
+    return false;
+  }
+
+  private springBackDrag(): void {
+    try {
+      this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
+        this.dragX = 0;
+      });
+    } catch (_e) {
+      this.dragX = 0;
+    }
+  }
+
   build() {
     Column() {
       Text(this.title !== '' ? this.title : '会话')
@@ -103,7 +141,18 @@ export struct HeaderTitleCapsule {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .lineHeight(20)
-      if (this.subtitle !== '') {
+      if (this.dragPreviewHint() !== '') {
+        Text(this.dragPreviewHint())
+          .fontSize(11.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Math.abs(this.dragX) >= 20 && this.dragTargetAvailable(this.dragX > 0 ? -1 : 1)
+            ? Tokens.accent
+            : Tokens.dim)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .lineHeight(15)
+          .margin({ top: 1.5 })
+      } else if (this.subtitle !== '') {
         Row({ space: 5 }) {
           Circle()
             .width(6)
@@ -140,6 +189,7 @@ export struct HeaderTitleCapsule {
     .padding({ left: 16, right: 16 })
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
+    .translate({ x: this.dragX * 0.45 })
     .backgroundColor(!this.hdsOn
       ? Tokens.surface
       : (this.useImmersive() ? Color.Transparent : (this.themeDark ? '#4D161C28' : '#59FFFFFF')))
@@ -154,7 +204,47 @@ export struct HeaderTitleCapsule {
       ? { radius: 0, color: Color.Transparent }
       : { radius: 12, color: Tokens.accentGlow, offsetY: 2 })
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+    .gesture(
+      PanGesture({ direction: PanDirection.Horizontal, distance: 8 })
+        .onActionStart(() => {
+          this.swipeArmed = false;
+        })
+        .onActionUpdate((ev: GestureEvent) => {
+          if (ev === undefined) return;
+          const dir: number = ev.offsetX > 0 ? -1 : 1;
+          const hasTarget: boolean = this.dragTargetAvailable(dir);
+          const factor: number = hasTarget ? 0.42 : 0.16;
+          const maxShift: number = hasTarget ? 36 : 14;
+          const clamped: number = Math.max(-maxShift, Math.min(maxShift, ev.offsetX * factor));
+          this.dragX = clamped;
+          const reached: boolean = hasTarget && Math.abs(clamped) >= 20;
+          if (reached && !this.swipeArmed) {
+            this.swipeArmed = true;
+            Haptics.swipeTick();
+          } else if (!reached && this.swipeArmed) {
+            this.swipeArmed = false;
+          }
+        })
+        .onActionEnd(() => {
+          const dir: number = this.dragX > 0 ? -1 : (this.dragX < 0 ? 1 : 0);
+          const fire: boolean = dir !== 0 && Math.abs(this.dragX) >= 20 && this.dragTargetAvailable(dir);
+          this.swipeArmed = false;
+          this.justSwipedAt = Date.now();
+          this.springBackDrag();
+          if (fire) {
+            Haptics.tabSwitch();
+            this.onSwitchSession(dir);
+          }
+        })
+        .onActionCancel(() => {
+          this.swipeArmed = false;
+          this.springBackDrag();
+        })
+    )
     .onClick(() => {
+      if (Date.now() - this.justSwipedAt < 260) {
+        return;
+      }
       Haptics.tap();
       this.onTap();
     })
@@ -448,7 +538,8 @@ struct SendingDot {
           duration: 460,
           iterations: -1,
           curve: Curve.EaseInOut,
-          playMode: PlayMode.Alternate
+          playMode: PlayMode.Alternate,
+          expectedFrameRateRange: { min: 0, max: 60, expected: 30 }
         }, () => {
           this.liftY = -3.2;
           this.op = 1;

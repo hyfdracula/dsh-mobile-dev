@@ -83,6 +83,7 @@ export class NotifyMonitor {
   private readonly tracked = new Map<string, TrackedSession>()
   private readonly dedupe = new Map<string, number>()
   private readonly lastPushBySession = new Map<string, number>()
+  private readonly lastNotifiedTurnKeyBySession = new Map<string, string>()
   private readonly gatewayStartedAt = Date.now()
   private baselined = false
   private polling = false
@@ -118,6 +119,7 @@ export class NotifyMonitor {
     this.tracked.clear()
     this.dedupe.clear()
     this.lastPushBySession.clear()
+    this.lastNotifiedTurnKeyBySession.clear()
   }
 
   updatePresence(online: boolean, activeSessionId: string): void {
@@ -161,18 +163,31 @@ export class NotifyMonitor {
     return true
   }
 
-  private inspectDshTurn(sessionId: string): { turnKey: string; status: string; finishedAt: number } | null {
+  private inspectDshTurn(sessionId: string): { turnKey: string; status: string; finishedAt: number; structuralOk: boolean } | null {
     const file = findSessionFile(sessionId)
     if (file === null) return null
     try {
       const hist = historyOf(file)
       const tail = hist.messages.length > 0 ? hist.messages[hist.messages.length - 1] : undefined
-      const status = hist.lastTurn || tail?.turn?.status || ''
-      const finishedAt = tail?.turn?.finishedAt || tail?.time || 0
-      const seq = tail?.seq ?? 0
-      if (status === '' && seq === 0) return null
+      if (!tail || tail.role !== 'assistant') {
+        return { turnKey: '', status: '', finishedAt: 0, structuralOk: false }
+      }
+      // 严禁在工具执行中或空正文中间步骤触发完成通知
+      if (tail.tools && tail.tools.some((t) => t.status === 'run')) {
+        return { turnKey: '', status: '', finishedAt: 0, structuralOk: false }
+      }
+      const status = hist.lastTurn || tail.turn?.status || ''
+      const isFailure = status === 'error' || status === 'interrupted'
+      if (!isFailure && tail.text.trim() === '') {
+        return { turnKey: '', status: '', finishedAt: 0, structuralOk: false }
+      }
+      const finishedAt = tail.turn?.finishedAt || tail.time || 0
+      const seq = tail.seq ?? 0
+      if (status === '' && seq === 0) {
+        return { turnKey: '', status: '', finishedAt: 0, structuralOk: false }
+      }
       const turnKey = `${status || 'done'}:${String(seq)}:${String(finishedAt)}`
-      return { turnKey, status: status || 'completed', finishedAt }
+      return { turnKey, status: status || 'completed', finishedAt, structuralOk: true }
     } catch {
       return null
     }
@@ -209,29 +224,21 @@ export class NotifyMonitor {
         const fastTurnUpdated = prev !== undefined && !prev.running && !nowRunning && row.updatedAt > prev.updatedAt
         if (stoppedRunning || fastTurnUpdated) {
           const info = this.inspectDshTurn(row.id)
-          if (info !== null) {
-            const genuinelyNew = stoppedRunning || (
+          if (info !== null && info.structuralOk) {
+            const genuinelyNew = (stoppedRunning || info.finishedAt >= this.gatewayStartedAt) &&
               info.turnKey !== lastTurnId &&
-              info.finishedAt >= this.gatewayStartedAt
-            )
+              this.lastNotifiedTurnKeyBySession.get(row.id) !== info.turnKey
             if (genuinelyNew) {
               lastTurnId = info.turnKey
               lastTurnStatus = info.status
               lastDoneAt = Date.now()
+              this.lastNotifiedTurnKeyBySession.set(row.id, info.turnKey)
               if (allowDispatch) {
                 void this.dispatchPush('done', row.id, row.title, info.turnKey, info.status)
               }
             } else if (lastTurnId === '') {
               lastTurnId = info.turnKey
               lastTurnStatus = info.status
-            }
-          } else if (stoppedRunning) {
-            const fallbackKey = `idle:${String(row.updatedAt || Date.now())}`
-            lastTurnId = fallbackKey
-            lastTurnStatus = 'completed'
-            lastDoneAt = Date.now()
-            if (allowDispatch) {
-              void this.dispatchPush('done', row.id, row.title, fallbackKey, 'completed')
             }
           }
         }
@@ -272,7 +279,16 @@ export class NotifyMonitor {
     if (ev.kind === 'done') {
       const status = ev.status || 'completed'
       const bucket = Math.floor(Date.now() / 20_000)
-      const turnKey = `ext:${status}:${String(bucket)}`
+      const turnKey = (ev.turnKey && ev.turnKey.trim() !== '')
+        ? ev.turnKey.trim()
+        : `ext:${status}:${String(bucket)}`
+      // 同一确定性 turnKey 绝不重复通知（跨时间窗口永久去重，直至下一轮真实新回复）
+      if (ev.turnKey && this.lastNotifiedTurnKeyBySession.get(ev.sessionId) === turnKey) {
+        return
+      }
+      if (ev.turnKey) {
+        this.lastNotifiedTurnKeyBySession.set(ev.sessionId, turnKey)
+      }
       this.setTracked(ev.sessionId, {
         running: false,
         asking: prev?.asking ?? false,

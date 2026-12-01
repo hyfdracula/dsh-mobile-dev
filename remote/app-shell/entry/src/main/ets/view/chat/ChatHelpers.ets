@@ -18,7 +18,13 @@ import {
 import { buildSessionMarkdown } from '../../common/ExportMd';
 import { FilePart, pickFiles, readFile } from '../../common/Files';
 import { fromUris, ImagePart } from '../../common/Images';
-import { Outbox, SeenImage as OutboxSeenImage, StashImage, StashItem } from '../../common/Outbox';
+import {
+  normalizeOutboxCompareText,
+  Outbox,
+  SeenImage as OutboxSeenImage,
+  StashImage,
+  StashItem
+} from '../../common/Outbox';
 import { Saver } from '../../common/Saver';
 import { Toast } from '../../common/Toast';
 import { PendRow } from '../PendingBoard';
@@ -396,6 +402,69 @@ export async function replayOutboxItems(
   }
 }
 
+/** 提取外部引擎用户气泡中 `[已附带 N 张图片]` 的图片计数（用于无 ImageRef 数组时的 Outbox 核销）。 */
+function parseAttachedImageBadgeCount(rawText: string): number {
+  const m: RegExpMatchArray | null = rawText.match(/\[已附带\s+(\d+)\s+张图片\]/);
+  if (m === null || m.length < 2) {
+    return 0;
+  }
+  const n: number = Number(m[1]);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/**
+ * 核验刚触发发送异常的消息是否实际已成功落盘到服务端消息流或待发队列：
+ * 用于消除弱网回包丢包 / 隧道瞬断时的“已发出却误报发送失败”假警报。
+ */
+export function hasDeliveredMessageInSnapshot(
+  r: MessagesResult,
+  sentText: string,
+  sentImgCount: number,
+  prevLastSeq: number,
+  sentAt: number
+): boolean {
+  const targetNorm: string = normalizeOutboxCompareText(sentText);
+  // 1. 先查服务端待发队列
+  const q: QueuedItem[] = r.queue === undefined ? [] : r.queue;
+  for (let i = 0; i < q.length; i++) {
+    const item: QueuedItem = q[i];
+    const qNorm: string = normalizeOutboxCompareText(item.text);
+    const qImgs: number = item.images !== undefined ? item.images.length : 0;
+    if (targetNorm !== '') {
+      if (qNorm === targetNorm || (targetNorm.length >= 2 && qNorm.startsWith(targetNorm))) {
+        return true;
+      }
+    } else if (sentImgCount > 0 && qImgs >= sentImgCount && item.at >= sentAt - 15000) {
+      return true;
+    }
+  }
+  // 2. 再查最新新增的用户气泡（seq 严格大于发前最大 seq，或时间窗命中）
+  const msgs: Message[] = r.messages;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m: Message = msgs[i];
+    if (m.role !== 'user') {
+      continue;
+    }
+    const isFresh: boolean = m.seq > prevLastSeq || (m.time > 0 && m.time >= sentAt - 15000);
+    if (!isFresh) {
+      break;
+    }
+    const raw: string = m.text === undefined ? '' : m.text;
+    const mNorm: string = normalizeOutboxCompareText(raw);
+    if (targetNorm !== '') {
+      if (mNorm === targetNorm || (targetNorm.length >= 2 && mNorm.startsWith(targetNorm))) {
+        return true;
+      }
+    } else if (sentImgCount > 0) {
+      const imgCount: number = (m.images !== undefined ? m.images.length : 0) + parseAttachedImageBadgeCount(raw);
+      if (imgCount >= sentImgCount) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** Outbox 本地影子与服务端真实消息/队列对账，返回仍需兜底重发的项。 */
 export function reconcileOutboxItems(sessionId: string, r: MessagesResult): StashItem[] {
   try {
@@ -405,9 +474,13 @@ export function reconcileOutboxItems(sessionId: string, r: MessagesResult): Stas
     for (let i = 0; i < r.messages.length; i++) {
       const m: Message = r.messages[i];
       if (m.role === 'user') {
-        seen.push((m.text === undefined ? '' : m.text).trim());
-        if (m.images !== undefined && m.images.length > 0) {
-          seenImgs.push({ at: m.time, count: m.images.length });
+        const raw: string = (m.text === undefined ? '' : m.text).trim();
+        seen.push(raw);
+        const refCount: number = m.images !== undefined ? m.images.length : 0;
+        const badgeCount: number = parseAttachedImageBadgeCount(raw);
+        const totalImgs: number = refCount > badgeCount ? refCount : badgeCount;
+        if (totalImgs > 0) {
+          seenImgs.push({ at: m.time, count: totalImgs });
         }
       }
     }

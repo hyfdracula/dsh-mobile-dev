@@ -5,10 +5,10 @@ import type { TaskStep } from '../task-steps.ts'
 import type { ChatMessage } from '../transcript.ts'
 import type { ContextUsage, SessionStats } from '../projections.ts'
 
-export type BuiltinBackendId = 'dsh' | 'codex' | 'claude' | 'opencode' | 'antigravity' | 'openclaw'
+export type BuiltinBackendId = 'dsh' | 'codex' | 'claude' | 'opencode' | 'antigravity' | 'openclaw' | 'deveco'
 export type BackendId = BuiltinBackendId | (string & {})
 
-export const BUILTIN_EXTERNAL_BACKEND_IDS: readonly BuiltinBackendId[] = ['codex', 'claude', 'opencode', 'antigravity', 'openclaw']
+export const BUILTIN_EXTERNAL_BACKEND_IDS: readonly BuiltinBackendId[] = ['codex', 'claude', 'opencode', 'antigravity', 'openclaw', 'deveco']
 export const EXTERNAL_BACKEND_IDS: readonly BackendId[] = BUILTIN_EXTERNAL_BACKEND_IDS
 export const ALL_BACKEND_IDS: readonly BackendId[] = ['dsh', ...BUILTIN_EXTERNAL_BACKEND_IDS]
 
@@ -20,6 +20,7 @@ const RESERVED_BACKEND_IDS = new Set([
   'opencode',
   'antigravity',
   'openclaw',
+  'deveco',
   'all',
   'custom',
   'templates',
@@ -186,6 +187,7 @@ export interface BackendNotifyEvent {
   title: string
   kind: 'done' | 'asking'
   status?: string
+  turnKey?: string
 }
 
 /** 推送给客户端 SSE 流的统一事件结构（兼容现有 ChatPage 增量消费）。 */

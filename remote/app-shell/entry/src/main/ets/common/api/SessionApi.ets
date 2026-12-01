@@ -255,8 +255,9 @@ export class SessionApi {
     if (mode === 'steer' || mode === 'queue') {
       body.mode = mode;
     }
+    // 放宽发消息读超时（35s 额外余量），避免外部引擎桌面投递或冷启降级时被客户端提前判定超时
     await t.call<object>('/api/sessions/' + encodeURIComponent(id) + '/send', 'POST',
-      JSON.stringify(body), idem);
+      JSON.stringify(body), idem, undefined, 35000);
   }
 
   static async sendOutbox(t: ApiTransport, id: string, text: string, images: ImagePart[], files: FilePart[],

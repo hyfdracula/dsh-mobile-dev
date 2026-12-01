@@ -1632,6 +1632,74 @@ export function readAntigravityTranscript(rawId: string): AntigravityTranscriptS
   }
 }
 
+/**
+ * 结构化判定 Antigravity 会话是否已处于「真正完整结束」状态（不依赖单纯时间窗口）：
+ * 1. SQLite `steps` 表中零条 `status === 2`（运行中）记录；
+ * 2. 最新一条 SQLite 步骤必须是 `step_type === 15`（PLANNER_RESPONSE）且 `status === 3`（DONE），绝非工具步或用户提问步；
+ * 3. `transcript_full.jsonl` 最新步已落定为无后续工具调用的 `PLANNER_RESPONSE DONE` 且无挂起工具；
+ * 4. 尾部助手消息包含非空最终答复正文，并返回基于真实步号与消息数的确定性 `turnKey` 用于零重复通知去重。
+ */
+export function isAntigravityStructurallyComplete(rawId: string): {
+  complete: boolean
+  turnKey: string
+  reason: string
+} {
+  const snap = readAntigravityTranscript(rawId)
+  if (!snap || snap.messages.length === 0) {
+    return { complete: false, turnKey: '', reason: 'no-transcript' }
+  }
+  if (!snap.terminalSettled) {
+    return { complete: false, turnKey: '', reason: 'transcript-not-terminal' }
+  }
+  const tail = snap.messages[snap.messages.length - 1]
+  if (!tail || tail.role !== 'assistant') {
+    return { complete: false, turnKey: '', reason: 'tail-not-assistant' }
+  }
+  if (tail.tools && tail.tools.some((t) => t.status === 'run')) {
+    return { complete: false, turnKey: '', reason: 'running-tool-in-tail' }
+  }
+  if (tail.text.trim() === '') {
+    return { complete: false, turnKey: '', reason: 'empty-assistant-text' }
+  }
+
+  let maxStepIdx = 0
+  const dbPath = antigravityDbPath(rawId)
+  const DatabaseSync = getSqliteCtor()
+  if (DatabaseSync && existsSync(dbPath)) {
+    let db: SqliteDbLike | null = null
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true })
+      const active = db.prepare('SELECT idx FROM steps WHERE status = 2 LIMIT 1').all()
+      if (active.length > 0) {
+        return { complete: false, turnKey: '', reason: 'sqlite-step-running' }
+      }
+      const latestRows = db.prepare('SELECT idx, step_type, status FROM steps ORDER BY idx DESC LIMIT 1').all()
+      if (latestRows.length > 0) {
+        const latest = latestRows[0]!
+        maxStepIdx = Number(latest.idx ?? 0)
+        const stepType = Number(latest.step_type ?? 0)
+        const st = Number(latest.status ?? 0)
+        // step_type 15 = PLANNER_RESPONSE, status 3 = DONE；132 = 工具步，14 = 用户输入
+        if (stepType !== 15 || st !== 3) {
+          return { complete: false, turnKey: '', reason: `sqlite-latest-${String(stepType)}-${String(st)}` }
+        }
+      }
+    } catch {
+      // 锁冲突时保守认为尚未彻底落定，避免中途误发通知
+      return { complete: false, turnKey: '', reason: 'sqlite-busy' }
+    } finally {
+      try {
+        db?.close()
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const turnKey = `ag:${String(maxStepIdx)}:${String(snap.messages.length)}:${String(tail.text.length)}`
+  return { complete: true, turnKey, reason: 'ok' }
+}
+
 function normalizeComparableDir(raw: string): string {
   let s = raw.trim()
   if (!s) return ''

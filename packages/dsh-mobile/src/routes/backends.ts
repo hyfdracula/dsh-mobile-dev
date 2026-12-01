@@ -97,6 +97,7 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
   const queueSubscribers = new Map<string, Set<() => void>>()
   const drainingSessions = new Set<string>()
   const recentIdemKeys = new Map<string, number>()
+  const inflightIdemPromises = new Map<string, Promise<Record<string, unknown>>>()
   let queueDrainTimer: ReturnType<typeof setInterval> | null = null
 
   const publicQueueView = (sessionId: string): Array<Record<string, unknown>> => {
@@ -848,22 +849,32 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
       const idemKey = String(req.headers['idempotency-key'] ?? '').trim()
       const partsCount = (text.trim() !== '' ? 1 : 0) + images.length + savedFiles.saved.length
 
-      if (idemKey !== '') {
+      const fullIdemKey = idemKey !== '' ? `${sessionId}|${idemKey}` : ''
+      if (fullIdemKey !== '') {
         const now = Date.now()
         for (const [k, ts] of recentIdemKeys.entries()) {
-          if (now - ts > 60_000) recentIdemKeys.delete(k)
+          if (now - ts > 5 * 60_000) recentIdemKeys.delete(k)
         }
-        if (recentIdemKeys.has(`${sessionId}|${idemKey}`)) {
+        if (recentIdemKeys.has(fullIdemKey)) {
           send(res, 200, { ok: true, deduplicated: true, queue: publicQueueView(sessionId), parts: partsCount })
+          return true
+        }
+        const existingInflight = inflightIdemPromises.get(fullIdemKey)
+        if (existingInflight) {
+          const outcome = await existingInflight
+          send(res, 200, { ...outcome, deduplicated: true })
           return true
         }
       }
 
-      const outcome = await withSessionLock(sessionId, async () => {
+      const workPromise = withSessionLock(sessionId, async (): Promise<Record<string, unknown>> => {
+        if (fullIdemKey !== '' && recentIdemKeys.has(fullIdemKey)) {
+          return { ok: true, deduplicated: true, queue: publicQueueView(sessionId), parts: partsCount }
+        }
         const runningNow = driver.isRunning(rawId)
         if (runningNow && mode !== 'steer') {
           const item = enqueueExternal(sessionId, { text, images, model, cwd, idemKey: idemKey || undefined })
-          if (idemKey !== '') recentIdemKeys.set(`${sessionId}|${idemKey}`, Date.now())
+          if (fullIdemKey !== '') recentIdemKeys.set(fullIdemKey, Date.now())
           return {
             ok: true,
             queued: true,
@@ -878,9 +889,21 @@ export function createBackendRoutes(deps: BackendRoutesDeps): BackendRoutesBundl
           await new Promise((r) => setTimeout(r, 220))
         }
         const result = await driver.sendMessage(rawId, text, { images, model, cwd })
-        if (idemKey !== '') recentIdemKeys.set(`${sessionId}|${idemKey}`, Date.now())
+        if (fullIdemKey !== '') recentIdemKeys.set(fullIdemKey, Date.now())
         return { ...result, mode, queue: publicQueueView(sessionId), parts: partsCount }
       })
+
+      if (fullIdemKey !== '') {
+        inflightIdemPromises.set(fullIdemKey, workPromise)
+      }
+      let outcome: Record<string, unknown>
+      try {
+        outcome = await workPromise
+      } finally {
+        if (fullIdemKey !== '' && inflightIdemPromises.get(fullIdemKey) === workPromise) {
+          inflightIdemPromises.delete(fullIdemKey)
+        }
+      }
 
       await record(
         deps.logFile,

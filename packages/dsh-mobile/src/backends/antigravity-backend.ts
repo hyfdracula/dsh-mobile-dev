@@ -20,6 +20,7 @@ import {
   deleteAntigravityLocalArtifacts,
   findAntigravityProjectIdForCwd,
   invalidateAntigravitySessionIndex,
+  isAntigravityStructurallyComplete,
   markAntigravityAborted,
   MOBILE_ATT_MARKER,
   MOBILE_MSG_MARKER,
@@ -93,6 +94,7 @@ export class AntigravityBackend extends AcpSessionBackend {
   private readonly desktopWatchers = new Set<string>()
   private readonly pendingDoneTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly desktopRunStateCache = new Map<string, { state: 'running' | 'idle'; checkedAt: number }>()
+  private readonly lastNotifiedTurnKey = new Map<string, string>()
   private readonly rawVariantByKey = new Map<string, string>()
   private readonly groupedBaseIds = new Set<string>()
   private readonly defaultEffortByBase = new Map<string, string>()
@@ -249,9 +251,12 @@ export class AntigravityBackend extends AcpSessionBackend {
   }
 
   /**
-   * 静默确认回合真正结束（防多步任务中间 Stop 误报多条完成通知）：
-   * 延迟 3.5 秒再次核验 ACP / Bridge / SQLite / 桌面 Language Server 运行态，
-   * 若期间开启了下一个工具步骤或新一轮思考则自动撤回，仅真正空闲时落定完成并通知。
+   * 严格结构化确认回合真正完成（绝不单凭时间判定、绝不在中间步骤弹出通知）：
+   * 1. 核验桌面 Language Server `GetConversation` 返回 `RUN_STATE_IDLE`（或离线且无运行态）；
+   * 2. 对正常完成态，强制调用 `isAntigravityStructurallyComplete` 校验：
+   *    SQLite 无 `status=2` 且末步为 `step_type=15 / status=3`（非工具/用户输入）、
+   *    `transcript_full.jsonl` 末步为无工具终态 `PLANNER_RESPONSE DONE`、且末尾助手气泡正文非空；
+   * 3. 以真实步号+消息数构成确定性 `turnKey`，同一最终答复永不重复触发通知。
    */
   private scheduleConfirmedDone(rawId: string, status: string): void {
     const realId = this.resolveRawId(rawId)
@@ -269,12 +274,29 @@ export class AntigravityBackend extends AcpSessionBackend {
           const disk = probeAntigravityDiskActivity(realId)
           if (disk.running) return
         }
+        const isFailure = status === 'error' || status === 'interrupted'
+        let turnKey = ''
+        if (!isFailure) {
+          const check = isAntigravityStructurallyComplete(realId)
+          if (!check.complete) {
+            // 中间步骤（例如刚结束工具步、还在等待模型/子任务）绝不发出完成通知
+            return
+          }
+          turnKey = check.turnKey
+          if (this.lastNotifiedTurnKey.get(realId) === turnKey) {
+            clearAntigravityLiveGrace(realId)
+            this.bridgeBus?.markSessionIdle('antigravity', realId)
+            this.emitAliased(realId, { type: 'done', running: false })
+            return
+          }
+          this.lastNotifiedTurnKey.set(realId, turnKey)
+        }
         clearAntigravityLiveGrace(realId)
         this.bridgeBus?.markSessionIdle('antigravity', realId)
         this.emitAliased(realId, { type: 'done', running: false })
-        this.triggerNotify(realId, 'done', status)
+        this.triggerNotify(realId, 'done', status, turnKey || undefined)
       })()
-    }, 3_500)
+    }, 1_800)
     this.pendingDoneTimers.set(realId, timer)
   }
 
@@ -327,13 +349,18 @@ export class AntigravityBackend extends AcpSessionBackend {
 
           if (runState === 'RUN_STATE_IDLE' || (!lsRes?.ok && !disk.running)) {
             const elapsed = Date.now() - startedAt
-            if (sawRunning || elapsed >= 3600) {
+            const structural = isAntigravityStructurallyComplete(realId)
+            if ((sawRunning || elapsed >= 3600) && (structural.complete || (runState === 'RUN_STATE_IDLE' && elapsed >= 12_000))) {
               idleConsecutive += 1
-              if (idleConsecutive >= 3) {
+              if (idleConsecutive >= 2) {
                 clearAntigravityLiveGrace(realId)
                 this.bridgeBus?.markSessionIdle('antigravity', realId)
                 this.desktopRunStateCache.set(realId, { state: 'idle', checkedAt: Date.now() })
-                this.scheduleConfirmedDone(realId, 'completed')
+                if (structural.complete) {
+                  this.scheduleConfirmedDone(realId, 'completed')
+                } else {
+                  this.emitAliased(realId, { type: 'done', running: false })
+                }
                 return
               }
             }
@@ -565,15 +592,17 @@ export class AntigravityBackend extends AcpSessionBackend {
     return this.lastTurnStatusBySession.get(realId) ?? 'completed'
   }
 
-  private triggerNotify(rawId: string, kind: 'done' | 'asking', status?: string): void {
+  private triggerNotify(rawId: string, kind: 'done' | 'asking', status?: string, turnKey?: string): void {
     const realId = this.resolveRawId(rawId)
     if (kind === 'done') {
       this.lastTurnStatusBySession.set(realId, status || 'completed')
     }
     const title = this.sessions.get(realId)?.title || this.defaultSessionTitle(false)
-    const hook = (this as unknown as { notifyHook?: ((e: { sessionId: string; title: string; kind: 'done' | 'asking'; status?: string }) => void) | null }).notifyHook
+    const hook = (this as unknown as {
+      notifyHook?: ((e: { sessionId: string; title: string; kind: 'done' | 'asking'; status?: string; turnKey?: string }) => void) | null
+    }).notifyHook
     try {
-      hook?.({ sessionId: formatSessionId(this.id, realId), title, kind, status })
+      hook?.({ sessionId: formatSessionId(this.id, realId), title, kind, status, turnKey })
     } catch {
       // isolate notify errors
     }
@@ -744,10 +773,18 @@ export class AntigravityBackend extends AcpSessionBackend {
     if (this.bridgeBus?.hasLiveAntigravityLs()) {
       const savedPaths = this.savePhoneImagesForDesktop(imgList)
       const wrapped = this.formatDesktopPrompt(text, savedPaths, true)
-      const apiRes = await this.bridgeBus.callAntigravityAgentApi(
+      let apiRes = await this.bridgeBus.callAntigravityAgentApi(
         ['send-message', '--title=Agent Mobile', realId, wrapped],
-        15_000,
+        20_000,
       )
+      // 桌面端在线但偶发瞬时繁忙（非断开连接）：短暂退避后原地重试 1 次，避免误触发冲突的离线 ACP 子进程
+      if (!apiRes.ok && !apiRes.disconnected && this.bridgeBus.hasLiveAntigravityLs()) {
+        await new Promise((r) => setTimeout(r, 350))
+        apiRes = await this.bridgeBus.callAntigravityAgentApi(
+          ['send-message', '--title=Agent Mobile', realId, wrapped],
+          20_000,
+        )
+      }
       if (apiRes.ok) {
         const cache = this.getOrCreateCache(realId, opts?.cwd)
         cache.updatedAt = Date.now()
@@ -765,7 +802,10 @@ export class AntigravityBackend extends AcpSessionBackend {
         this.watchDesktopTurnCompletion(realId)
         return { ok: true, runId: `ag-desktop-${randomUUID().slice(0, 8)}`, status: 'desktop-synced' }
       }
-      // 桌面端刚好退出或连接失效：降级到离线 ACP 通道继续完成投递
+      if (!apiRes.disconnected && this.bridgeBus.hasLiveAntigravityLs()) {
+        throw new HttpError(502, `Antigravity 桌面端投递失败：${apiRes.error || '请稍后重试'}`)
+      }
+      // 桌面端确实已退出或连接失效：降级到离线 ACP 通道继续完成投递
     }
 
     return await super.sendMessage(realId, text, opts)

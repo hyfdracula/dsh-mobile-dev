@@ -8,6 +8,7 @@ import { AntigravityBackend } from './antigravity-backend.ts'
 import { ClaudeBackend } from './claude-backend.ts'
 import { CodexBackend } from './codex-backend.ts'
 import { ACP_AGENT_TEMPLATES, CustomAcpBackend } from './custom-acp-backend.ts'
+import { DevecoBackend } from './deveco-backend.ts'
 import { OpenClawBackend } from './openclaw-backend.ts'
 import { OpenCodeBackend } from './opencode-backend.ts'
 import {
@@ -55,11 +56,13 @@ export class BackendRegistry {
     const opencode = new OpenCodeBackend()
     const antigravity = new AntigravityBackend()
     const openclaw = new OpenClawBackend()
+    const deveco = new DevecoBackend()
     this.backends.set(codex.id, codex)
     this.backends.set(claude.id, claude)
     this.backends.set(opencode.id, opencode)
     this.backends.set(antigravity.id, antigravity)
     this.backends.set(openclaw.id, openclaw)
+    this.backends.set(deveco.id, deveco)
 
     const initialSpecs = deps.getCustomSpecs ? deps.getCustomSpecs() : []
     for (const spec of initialSpecs) {
@@ -124,15 +127,17 @@ export class BackendRegistry {
     return d instanceof AntigravityBackend ? d : null
   }
 
-  /** 将本地 Bridge 总线统一绑定到四大内置增强后端，路由毫秒级事件与手机远程审批状态。 */
+  /** 将本地 Bridge 总线统一绑定到内置增强后端，路由毫秒级事件与手机远程审批状态。 */
   attachBridgeBus(bus: BridgeBus): void {
     const antigravity = this.backends.get('antigravity')
     const opencode = this.backends.get('opencode')
+    const deveco = this.backends.get('deveco')
     const claude = this.backends.get('claude')
     const codex = this.backends.get('codex')
 
     if (antigravity instanceof AntigravityBackend) antigravity.attachBridgeBus(bus)
     if (opencode instanceof OpenCodeBackend) opencode.attachBridgeBus(bus)
+    if (deveco instanceof DevecoBackend) deveco.attachBridgeBus(bus)
     if (claude instanceof ClaudeBackend) claude.attachBridgeBus(bus)
     if (codex instanceof CodexBackend) codex.attachBridgeBus(bus)
 
@@ -142,6 +147,8 @@ export class BackendRegistry {
           antigravity.handleBridgeHookEvent(ev)
         } else if (ev.backend === 'opencode' && opencode instanceof OpenCodeBackend) {
           opencode.handleBridgeHookEvent(ev)
+        } else if (ev.backend === 'deveco' && deveco instanceof DevecoBackend) {
+          deveco.handleBridgeHookEvent(ev)
         } else if (ev.backend === 'claude' && claude instanceof ClaudeBackend) {
           claude.handleBridgeHookEvent(ev)
         } else if (ev.backend === 'codex' && codex instanceof CodexBackend) {
@@ -153,6 +160,8 @@ export class BackendRegistry {
           antigravity.handleBridgeApprovalChanged(rawId, ask)
         } else if (bid === 'opencode' && opencode instanceof OpenCodeBackend) {
           opencode.handleBridgeApprovalChanged(rawId, ask)
+        } else if (bid === 'deveco' && deveco instanceof DevecoBackend) {
+          deveco.handleBridgeApprovalChanged(rawId, ask)
         } else if (bid === 'claude' && claude instanceof ClaudeBackend) {
           claude.handleBridgeApprovalChanged(rawId, ask)
         } else if (bid === 'codex' && codex instanceof CodexBackend) {

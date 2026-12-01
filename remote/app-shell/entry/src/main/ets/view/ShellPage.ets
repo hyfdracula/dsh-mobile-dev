@@ -225,26 +225,32 @@ export struct ShellPage {
 
         if (!baseline && (stoppedFromRunning || turnChangedOnServer)) {
           changedN++;
-          this.watching.delete(row.id);
-          this.watchFails.delete(row.id);
-          if (this.notifiedTurn.get(row.id) !== finishedKey) {
-            this.notifiedTurn.set(row.id, finishedKey);
-            if (this.isActivelyViewing(row.id)) {
-              Unread.markRead(row.id, scopeId, title);
-            } else {
-              const turnSt: string = (row.lastTurnStatus === undefined || row.lastTurnStatus === null)
-                ? ''
-                : String(row.lastTurnStatus).trim();
-              if (turnSt !== '') {
-                const isInterrupted: boolean = turnSt === 'interrupted' || turnSt === 'aborted' ||
-                  turnSt === 'cancelled' || turnSt === 'error';
-                Marks.set(row.id, isInterrupted ? 'interrupted' : 'done');
+          // 若服务端已给出权威 lastTurnId（经结构化完成核验），直接落定；
+          // 否则先留给 checkWatching 核验尾部回复结构（确认非工具中间步骤且有最终正文）再决定是否弹通知。
+          if (turnId === '' && stoppedFromRunning) {
+            this.watching.set(row.id, title);
+          } else {
+            this.watching.delete(row.id);
+            this.watchFails.delete(row.id);
+            if (this.notifiedTurn.get(row.id) !== finishedKey) {
+              this.notifiedTurn.set(row.id, finishedKey);
+              if (this.isActivelyViewing(row.id)) {
+                Unread.markRead(row.id, scopeId, title);
               } else {
-                void this.markOutcome(row.id);
-              }
-              Unread.markUnread(row.id, scopeId);
-              if (!fromBg) {
-                this.notifyDone(row.id, title);
+                const turnSt: string = (row.lastTurnStatus === undefined || row.lastTurnStatus === null)
+                  ? ''
+                  : String(row.lastTurnStatus).trim();
+                if (turnSt !== '') {
+                  const isInterrupted: boolean = turnSt === 'interrupted' || turnSt === 'aborted' ||
+                    turnSt === 'cancelled' || turnSt === 'error';
+                  Marks.set(row.id, isInterrupted ? 'interrupted' : 'done');
+                } else {
+                  void this.markOutcome(row.id);
+                }
+                Unread.markUnread(row.id, scopeId);
+                if (!fromBg) {
+                  this.notifyDone(row.id, title);
+                }
               }
             }
           }
@@ -304,20 +310,39 @@ export struct ShellPage {
           }
 
           if (r.running === false) {
-            this.watching.delete(id);
-            this.wasRunning.delete(id);
-            const tailSeq: number = r.messages.length > 0 ? r.messages[r.messages.length - 1].seq : r.total;
+            const tail = r.messages.length > 0 ? r.messages[r.messages.length - 1] : undefined;
             const rawKind: string | undefined = r.lastTurn;
             const kind: string = (rawKind !== undefined && rawKind !== null && String(rawKind).trim() !== '')
               ? String(rawKind).trim()
               : 'completed';
-            const turnKey: string = kind + ':' + String(tailSeq);
+            const isFailure: boolean = kind === 'error' || kind === 'interrupted' || kind === 'aborted' || kind === 'cancelled';
+            let hasRunningTool: boolean = false;
+            if (tail !== undefined && tail.tools !== undefined) {
+              for (let ti = 0; ti < tail.tools.length; ti++) {
+                if (tail.tools[ti].status === 'run') {
+                  hasRunningTool = true;
+                  break;
+                }
+              }
+            }
+            // 结构化校验：仅当末尾确认为助手最终正文回复（无运行中工具、非空正文）或明确异常终止时才认定本轮真正完成
+            const structurallyComplete: boolean = tail !== undefined &&
+              tail.role === 'assistant' &&
+              !hasRunningTool &&
+              (tail.text.trim() !== '' || isFailure);
+            if (!structurallyComplete || tail === undefined) {
+              continue;
+            }
+            this.watching.delete(id);
+            this.wasRunning.delete(id);
+            const tailSeq: number = tail.seq;
+            const turnKey: string = kind + ':' + String(tailSeq) + ':' + String(tail.text.length);
             if (this.notifiedTurn.get(id) !== turnKey) {
               this.notifiedTurn.set(id, turnKey);
               if (this.isActivelyViewing(id)) {
                 Unread.markRead(id, scopeId, title);
               } else {
-                void this.markOutcome(id);
+                Marks.set(id, isFailure ? 'interrupted' : 'done');
                 Unread.markUnread(id, scopeId);
                 if (!fromBg) {
                   this.notifyDone(id, title);

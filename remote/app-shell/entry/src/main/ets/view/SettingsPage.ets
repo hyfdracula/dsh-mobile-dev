@@ -644,9 +644,9 @@ export struct SettingsPage {
         .fontColor(Tokens.fg)
         .animation(null)
         .opacity(this.rootEntered ? 1 : 0)
-        .animation(this.rootEntered ? Motion.headerPopOpacityAnim(Motion.HEADER_DELAY_SUB_TITLE, this.motionMode, 220) : null)
-        .translate({ x: this.rootEntered ? 0 : Math.abs(Motion.HEADER_SLIDE_SUB_TITLE_X) })
-        .animation(this.rootEntered ? Motion.headerTitleSlideAnim(Motion.HEADER_DELAY_SUB_TITLE, this.motionMode) : null)
+        .animation(this.rootEntered ? Motion.headerPopOpacityAnim(Motion.HEADER_DELAY_RIGHT_OUTER, this.motionMode, 220) : null)
+        .translate({ x: this.rootEntered ? 0 : Math.abs(Motion.HEADER_SLIDE_RIGHT_OUTER_X) })
+        .animation(this.rootEntered ? Motion.headerPopScaleAnim(Motion.HEADER_DELAY_RIGHT_OUTER, this.motionMode) : null)
       Blank()
     }
     .width('100%').height(52).padding({ left: 16, right: 16 })

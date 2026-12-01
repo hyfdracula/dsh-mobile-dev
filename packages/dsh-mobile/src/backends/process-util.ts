@@ -85,6 +85,14 @@ function parseWindowsCmdShim(cmdFile: string): ResolvedCli | null {
         return { command: resolveNodeExecutable(), prefixArgs: [target], displayPath: target }
       }
     }
+    // 兼容无 `.js` 后缀的 npm Node 可执行脚本 shim（如 `@deveco/deveco-code/bin/deveco`）
+    const nodeBinMatch = /"%_prog%"\s+"%dp0%\\([^"]+)"/i.exec(raw)
+    if (nodeBinMatch) {
+      const target = resolve(dp0, nodeBinMatch[1])
+      if (existsSync(target) && statSync(target).isFile()) {
+        return { command: resolveNodeExecutable(), prefixArgs: [target], displayPath: target }
+      }
+    }
   } catch {
     // ignore
   }
@@ -113,10 +121,12 @@ export function resolveCliCommand(name: string, force = false): ResolvedCli | nu
     searchDirs.push(join(process.env.USERPROFILE, '.local', 'bin'))
     searchDirs.push(join(process.env.USERPROFILE, '.antigravity', 'bin'))
     searchDirs.push(join(process.env.USERPROFILE, '.openclaw', 'bin'))
+    searchDirs.push(join(process.env.USERPROFILE, '.cache', 'deveco', 'bin'))
   }
   if (!isWin) {
     searchDirs.push(join(homedir(), '.local', 'bin'))
     searchDirs.push(join(homedir(), '.openclaw', 'bin'))
+    searchDirs.push(join(homedir(), '.cache', 'deveco', 'bin'))
   }
   const pathEnv = process.env.PATH || process.env.Path || ''
   for (const d of pathEnv.split(delimiter)) {

@@ -163,6 +163,9 @@ struct EngineRowCard {
     if (this.vm.id === 'openclaw') {
       return $r('sys.symbol.paperplane_fill');
     }
+    if (this.vm.id === 'deveco') {
+      return $r('sys.symbol.puzzle_fill');
+    }
     if (this.vm.kind === 'custom_acp') {
       return $r('sys.symbol.plus_square_on_square_fill');
     }

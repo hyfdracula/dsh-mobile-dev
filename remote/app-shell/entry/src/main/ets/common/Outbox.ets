@@ -31,6 +31,23 @@ export interface StashItem {
   kind?: string;
 }
 
+/** 归一化消息正文用于 Outbox 与服务端转录对账（剥离移动端注入头与 `[已附带 N 张图片/个文件]` 尾标）。 */
+export function normalizeOutboxCompareText(raw: string): string {
+  let s: string = raw.trim();
+  if (s === '') {
+    return '';
+  }
+  s = s.replace(/^\[Agent Mobile 手机消息\]\s*/g, '');
+  const attachIdx: number = s.indexOf('\n[Agent Mobile 附件]');
+  if (attachIdx >= 0) {
+    s = s.substring(0, attachIdx);
+  }
+  s = s.replace(/\s*\[已附带\s+\d+\s+张图片\]\s*$/g, '');
+  s = s.replace(/\s*\[已附带\s+\d+\s+个文件\]\s*$/g, '');
+  s = s.replace(/\s+/g, ' ').trim();
+  return s;
+}
+
 class OutboxStore {
   private rows: StashItem[] = [];
   private loaded: boolean = false;
@@ -189,9 +206,17 @@ class OutboxStore {
         continue;
       }
       let hit: number = -1;
-      if (r.text !== '') {
+      const rNorm: string = normalizeOutboxCompareText(r.text);
+      if (rNorm !== '') {
         for (let k = 0; k < seenTexts.length; k++) {
-          if (!used[k] && seenTexts[k] !== '' && seenTexts[k] === r.text) {
+          if (used[k]) {
+            continue;
+          }
+          const sNorm: string = normalizeOutboxCompareText(seenTexts[k]);
+          if (sNorm === '') {
+            continue;
+          }
+          if (sNorm === rNorm || (rNorm.length >= 2 && sNorm.startsWith(rNorm))) {
             hit = k;
             break;
           }

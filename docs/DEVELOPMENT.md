@@ -70,6 +70,7 @@
 | `claude` | 扫描 `~/.claude/projects/**/*.jsonl`（按 `mtime:size` 缓存摘要）+ `externalSessionMeta` | `claude -p --output-format stream-json --verbose --include-partial-messages --resume <id>` | `~/.claude/settings.json` 无损合并 `hooks`（桌面终端同步 + 远程审批） |
 | `opencode` | 优先调 `opencode serve` REST `/session`，回退 CLI/ACP | 按需拉起复用 `opencode serve --port 0 --hostname 127.0.0.1 --pure`（Basic 随机密码 + 15 分钟空闲回收，回退 ACP） | `~/.config/opencode/plugins/agent-mobile-bridge.js`（兼容 v1/v2 插件签名） |
 | `openclaw` | JSON5 解析 `~/.openclaw/openclaw.json` 并按 `mtime:size` 缓存直读 `~/.openclaw/agents/<agentId>/sessions/sessions.json` 与 `*.jsonl` 转录 + `openclaw gateway call sessions.list --json` | 优先通过官方 `openclaw acp`（ACP v1 over stdio，复用本机已鉴权 OpenClaw Gateway，零额外设备配对）流式对话；对已有跨渠道会话与重命名/切模型/删除/中止自动结合 `openclaw gateway call` CLI 兜底 | 无需外部 Hook（直连本机 OpenClaw Gateway `127.0.0.1:18789`） |
+| `deveco` | 优先调 `deveco serve` REST `/session`（聚合 `/project` 多工作区）与 `/config/providers`（并注册模型上下文窗口），回退 ACP | 按需拉起复用 `deveco serve --port 0 --hostname 127.0.0.1 --pure`（Basic 随机密码 `deveco:<pw>` + 15 分钟空闲回收）+ `deveco acp --pure` 双通道；可选 `~/.dsh/deveco-acp.json` / `DEVECO_ACP_URL` 直连外部端点 | 无需外部 Hook（需用户先在电脑端执行一次 `deveco auth login` 登录华为账号） |
 | 自定义 ACP | ACP `session/list` + `session/load` 串行队列 | `custom-acp-backend.ts` 通用 JSON-RPC 2.0 over stdio | 视具体 CLI 而定 |
 
 ### 2.3 跨引擎统一队列、大附件投递与草稿持久化
@@ -98,7 +99,7 @@
 - **设置与二级管理页**：统一采用**独立单条圆角卡片**（圆角 `Tokens.rRow = 16vp`、行间距 `space: 9vp`、`Mat.rowShadow`、**严禁组内画 `Divider` 分割线**）。设置根页与所有管理子页行首图标统一使用基于 HarmonyOS 原生 `SymbolGlyph` 的 `CardIcon`（`24x24vp` 槽位、`22vp` 实心纯品牌蓝字形、无彩色底块、距卡左内边距 `16vp` 对齐）；所有子页（预设与权限、插件管理、自动化任务、电脑完整控制台、存储空间、智能体引擎、反馈工单及扩展视图）的整页加载态、后台刷新态、空态徽章及顶栏刷新钮统一收口至 `Widgets.ets` 的 `PageLoadingState`（54vp 柔光圆环 + 28vp `LoadingProgress`）、`InlineLoadingPill`、`EmptyState(useSymbol: true)` 与 `Chrome.ets` 的 `arrow_clockwise` 原生矢量图标（含 `rightBusy` 统一加载反馈）。
 - **选择器交互**：多选一配置项（深浅模式、交互动效、字号、连接策略等）一律使用锚点悬浮下拉卡 `PopupPicker`，不再使用横向分段滑块。
 - **路由层级**：普通二级/三级页面一律接入原生 `Navigation` + `HdsNavDestination` 右推路由；仅「隐私政策 / 用户协议 / 开源许可」与「外网访问配置向导」保留为底部悬浮阅读卡。
-- **对话流气泡与原地长文展开输入**：短用户消息按内容自适应短气泡，长消息默认折叠（超过 12 行或 340 字显示半透明展开/收起按钮）；气泡正文保持纯净中性色（不把普通正文染成蓝色）；气泡完成耗时统一格式化为 `X小时X分X秒`；展开 `TrajectoryCard` 思考过程卡片时默认折叠长篇思考正文并保留独立展开按钮；顶栏 `HeaderTitleCapsule` 将推理强度（`Extra`/`High`/`Med`/`Low`）拆分为独立 `flexShrink(0)` 胶囊防止被长模型名截断；聊天 `···` 菜单内置「消息地图」（`MessageMapSheet`，搜索 + 总条数 + 交替缩略气泡 + 当前阅读位置蓝条 + 轻点跳转/长按管理）与「下载全部历史缓存」；AI 流光 `AiFlowGlow`（**5 套多色配色方案 × 5 种纯 ArkUI GPU 流体动效 = 25 种组合**，仅在 `running === true` 期间激活并按轮次切换不同配色与不同动效）**仅挂载在底部输入框上**，输入框及附加浮层已彻底移除 `pointLight`/`pressShadow` 甜甜圈点击光环；宽屏/折叠屏对话流与输入区统一居中限宽 `760vp`；聊天输入框点击展开时在原地平滑撑开为液态玻璃长文编辑卡（保留同一 `TextArea` 实例、键盘焦点、附件与发送工具栏），长文草稿重进自动置底光标并记忆各会话滚动阅读位置；会话列表未读圆点统一为醒目红色，左滑操作采用圆角浮卡按钮，「设置」根页切入时标题自右侧横扫进入。
+- **对话流气泡与原地长文展开输入**：短用户消息按内容自适应短气泡，长消息默认折叠（超过 12 行或 340 字显示半透明展开/收起按钮）；气泡正文保持纯净中性色（不把普通正文染成蓝色）；气泡完成耗时统一格式化为 `X小时X分X秒`；展开 `TrajectoryCard` 思考过程卡片时默认折叠长篇思考正文并保留独立展开按钮；顶栏 `HeaderTitleCapsule` 将推理强度（`Extra`/`High`/`Med`/`Low`）拆分为独立 `flexShrink(0)` 胶囊防止被长模型名截断，并支持水平左右轻扫直接预览并切换相邻会话（原地 `replacePathByName` 替换路由栈顶、零堆积）；聊天 `···` 菜单内置「消息地图」（`MessageMapSheet`，搜索 + 总条数 + 交替缩略气泡 + 当前阅读位置蓝条 + 轻点跳转/长按管理）与「下载全部历史缓存」；AI 流光 `AiFlowGlow`（**5 套多色配色方案 × 5 种全数值 GPU 流体动效 = 25 种组合**，高对比渐变 + 柔光描边，帧率上限锁定 `60Hz`，仅在 `running === true` 期间激活并按轮次切换不同配色与不同动效）**仅挂载在底部输入框上**，输入框及附加浮层已彻底移除 `pointLight`/`pressShadow` 甜甜圈点击光环；宽屏/折叠屏对话流与输入区统一居中限宽 `760vp`；聊天输入框点击展开时在原地平滑撑开为液态玻璃长文编辑卡（保留同一 `TextArea` 实例、键盘焦点、附件与发送工具栏），长文草稿重进自动置底光标；首次及再次进入聊天页一律经 `aboutToAppear` 同步预水合本地缓存 + `List({ initialIndex })` 首帧直达底部零顶闪落位；会话列表未读圆点统一为醒目红色，左滑操作采用圆角浮卡按钮，「设置」根页切入时标题自最右侧（`+280vp`、`10ms` 延迟，对齐会话页右上角按钮）横扫进入。
 
 ---
 
@@ -121,7 +122,7 @@
 
 ## 5. 血泪避坑录（必读）
 
-### 5.1 HarmonyOS 6 / ArkTS 二十三大深坑
+### 5.1 HarmonyOS 6 / ArkTS 二十七大深坑
 
 1. **`systemMaterial(ImmersiveMaterial)` 作用域白名单坑**
    - **现象**：在普通 `Column` / `Stack` / 自定义浮层上调用 `.systemMaterial(...)` 完全无模糊、变成透明底或死黑块。
@@ -226,7 +227,27 @@
     - **现象**：旧版快照缓存容量偏小、无法查看或按单条对话删除缓存，且缺少大对话快速导航工具。
     - **根因与解法**：`Cache.ets` 扩容至 `KEEP = 300` 会话、`MAX_MSGS = 3000` 常规消息与 `MAX_FULL_MSGS = 12000` 完整离线缓存，并落盘 `title`/`backend`/`fullCached` 元数据；`StoragePage.ets` 新增「按会话管理缓存」展示每条对话的引擎、离线标记、消息数与体积并支持单条删除；`ChatPage.ets` 顶栏菜单新增「下载全部历史缓存」（自动向前分页拉满）与「消息地图」（`MessageMapSheet.ets`，必须挂载在独立 `0x0` `Row` 的 `.bindSheet` 锚点上防链式覆盖）。
 
-### 5.2 Windows 电脑端网关与多引擎二十大深坑
+24. **`AiFlowGlow` 百分比字符串不可插值、`.overlay()` 漏触发 `onAppear` 与浅色不可见坑**
+    - **现象**：25 组合思考流光在部分变体下完全静止或不显示，浅色玻璃输入框上对比度过淡。
+    - **根因与解法**：ArkUI `animateTo` 无法在 `'52%'` 与 `'-8%'` 这类百分比字符串三元条件间插值，且挂在 `.overlay()` 内的子组件可能错过 `onAppear` 后的 `16ms` 动画窗口。`AiFlowGlow.ets` 全面改用纯数值 GPU 变换（`.translate({ x, y })`、`.scale`、`.rotate`、`.opacity`）并结合 `aboutToAppear()` + `.onAreaChange()` 幂等延迟 `48ms` 自启动；同步拉升浅/深色双层柔光透明度并叠加主题着色 `1.2vp` 柔光描边，确保 25 种组合首帧可见且持续顺滑流动；所有 `animateTo` 统一传入 `expectedFrameRateRange: { min: 0, max: 60, expected: 30 }`。
+
+25. **思考跳动三点触发 LTPO 屏幕飙升 72Hz/90Hz 刷新率跃迁坑**
+    - **现象**：对话思考期间 `TypingBubble` 每 `280ms` 切换亮起的三个圆点导致 LTPO 屏幕反复拉高至 `72Hz/90Hz`，增加耗电与刷新率抖动。
+    - **根因与解法**：`TypingBubble.ets` 此前给三点绑定了 `.animation(Motion.moveOpts())`，使 RenderService 将其识别为连续弹簧动画并强制提频；移除该属性动画改为离散硬切后彻底消除提频，同时为 `ChatComposerWidgets.ets` 中的 `SendingDot` 与 `AiFlowGlow.ets` 全部无限循环动画锁定 `expectedFrameRateRange: { min: 0, max: 60, expected: 30 }`（注意鸿蒙 API 字段名为 `expectedFrameRateRange` 而非 `frameRateRange`）。
+
+26. **首次与再次进聊天页闪现顶部再跳底部的首帧抖动坑**
+    - **现象**：打开已有较长历史的对话时，首帧先渲染顶部第一条消息，随后 `30~80ms` 定时器再滚到底部，出现明显视觉闪跳；且恢复旧滚动位置反而让用户找不到最新回复。
+    - **根因与解法**：移除重进恢复旧滚动位置逻辑，改为在 `ChatPage.aboutToAppear()` 内（首次 `build()` 之前）同步调用 `ChatCache.read(id)` 预水合缓存消息并计算末位索引 `initListIdx`，直接传入 `List({ space: 0, initialIndex: this.initListIdx, scroller })`，配合 `.animation(null).opacity(this.listReady ? 1 : 0).animation({ duration: 90, curve: Motion.std })` 与 `revealAtBottomNow()`（先非动画双落底 `scrollToIndex + scrollEdge(Edge.Bottom)`，待 32ms 布局稳定后再淡入），首次及再次进页均零顶闪直接落底；顶栏 `HeaderTitleCapsule` 同步接入水平 `PanGesture` 实时预览并以 `replacePathByName('chat', nextParam, false)` + `themeSuppressUntil` 原地切换相邻会话。
+
+27. **弱网/切网发消息失败、回包丢失误报「发送失败」及带图消息「未发出 1」假警报滞留坑**
+    - **现象**：离家切网或移动网络波动时发消息偶发失败；部分消息实际已送达且助手已在思考，客户端仍弹发送失败或下方长期滞留 `未发出 1 | 重发 | 忽略` 卡片。
+    - **根因与解法**：
+      - ① `ApiTransport.call()` 此前对带 `idem` 的 POST 仅允许 `attempts = 2`，且局域网失败需连续 2 次才降级公网，导致失效局域网耗尽全部 2 次重试后刚切到公网就直接退出报错；现将带幂等键 POST 重试上限提至 `4` 次，遇到蜂窝网络或明确不可达首轮即刻降级公网；
+      - ② `E2ee.ets` 此前未在 `handshake` 的 `502/503/504` 及 `callRpc` 隧道断流/EOF 异常上做幂等自愈重试，且 `SessionApi.send()` 读超时偏短；现双端补齐握手 5xx 重试、RPC 断流重握手重试并将 `SessionApi.send()` 读超时放宽 `35s`；
+      - ③ `ChatPage.send()` 在捕获非 4xx 传输/超时异常后、弹出失败提示前，先静默等待 `550ms` 拉取服务端最新消息与队列做送达对账（`hasDeliveredMessageInSnapshot`），已送达则静默按成功落盘；
+      - ④ 外部引擎（如 Antigravity）在用户气泡末尾附加 `\n[已附带 N 张图片]` 且不填 `images[]`，导致 `Outbox.settle()` 精确字符串比对永远失败并滞留 `未发出 1`；现由 `normalizeOutboxCompareText()` 剥离手机头与附件尾标做归一化前缀对账，并由 `reconcileOutboxItems()` 解析 `[已附带 N 张图片]` 计数补全纯图消息核销。
+
+### 5.2 Windows 电脑端网关与多引擎二十三大深坑
 
 1. **Windows CLI 子进程派生与进程树清理坑**
    - Windows 下 npm 全局命令多为 `.cmd` / `.ps1` 批处理包装，直接 `child_process.spawn('claude', ...)` 会报 `ENOENT` 或 `EINVAL`；所有外部 CLI 必须经 `gateway/src/backends/process-util.ts` 的 `resolveCliCommand` 解析真实入口并经 `spawnCli` 启动，中断或超时回收必须调用 `killProcessTree`（`taskkill /T /F`）清理整棵子进程树。
@@ -317,6 +338,18 @@
 20. **外部引擎待发送队列图片缩略图与全量离线拉取上限坑**
     - **现象**：带图消息进入外部引擎待发送队列后，客户端 `PendingBoard` 无法显示发了哪些图片和张数；拉取超长外部对话全量缓存受单页 200 条上限限制较慢。
     - **根因与解法**：`routes/backends.ts` 与 `outbox.ts` 在 `publicQueueView` / `hostImages` 中随队列项回传紧凑图片缩略图（单张 `<= 220KB`、每项最多 4 张），客户端 `ChatPage.ets` + `PendingBoard.ets` 结合本地即时缩略图缓存展示可点预览小图与张数徽标；外部 `GET /messages` 单页 `limit` 上限提升至 `500`。
+
+21. **严格仅终结态通知校验（杜绝中间步骤误推与重复弹窗）坑**
+    - **现象**：多步骤工具执行或长思考间隙，仅靠静止时间防抖仍可能误判回合结束并在单次对话中多次弹出完成通知。
+    - **根因与解法**：不能仅依赖时间窗口判定完成。`antigravity-transcript.ts` 新增 `isAntigravityStructurallyComplete(rawId)`，必须同时满足四项结构化条件：（1）SQLite 零 `status=2` 运行步骤，（2）最新步骤为 `step_type=15`（`PLANNER_RESPONSE`）且 `status=3`（`DONE`），非工具步骤 `132` 或用户步骤 `14`，（3）转录 `terminalSettled === true`，（4）尾部为助手消息且正文非空、零运行中工具，并生成确定性 `turnKey = ag:<maxStepIdx>:<msgCount>:<textLen>`；`antigravity-backend.ts` 联合桌面 `GetConversation === RUN_STATE_IDLE` 与 `lastNotifiedTurnKey` 去重；`notify-monitor.ts` 与客户端 `ShellPage.ets` 移除无校验 `stoppedRunning` 兜底，统一要求结构化终结态验证后才触发通知。
+
+22. **Windows npm 无 `.js` 后缀 CLI shim 解析与网关在途幂等合并坑**
+    - **现象**：全局安装 `@deveco/deveco-code` 后，`deveco.cmd` 指向无扩展名脚本 `"%dp0%\node_modules\@deveco\deveco-code\bin\deveco"`，旧版 `parseWindowsCmdShim` 仅匹配 `.exe/.js/.mjs/.cjs` 导致网关误判 `DevEco Code` 未安装；另若客户端在首条发送仍处于在途状态时携相同 `Idempotency-Key` 重试，旧版 `recentIdemKeys` 尚未落表可能造成重复投递，且 `AntigravityBackend` 在桌面 LS 短暂繁忙时直接降级拉起 `agy acp` 会与桌面端竞争 SQLite 锁。
+    - **根因与解法**：`process-util.ts` `parseWindowsCmdShim` 增补匹配 `"%_prog%" "%dp0%\<path>"` 无后缀 Node 脚本；`routes/backends.ts` 引入 `inflightIdemPromises` 合并并发同键请求并将 `recentIdemKeys` 窗口扩至 `5` 分钟；`antigravity-backend.ts` 在桌面在线且非断连失败时原地延迟 `350ms` 重试 `agentapi send-message`（20s 超时）一次，仅确认 `disconnected` 或桌面离线后才降级 `agy acp`。
+
+23. **Cloudflare `feedback-worker` 接入 MeoW 新工单推送的 `category` 长度上限坑**
+    - **现象**：在 `feedback-worker/src/worker.ts` 通过 `ctx.waitUntil` 异步调用 MeoW 接口推送新工单提醒时，传入较长英文分类名（如 19 字符）返回 `HTTP 400: 分类名不能超过10个字`。
+    - **根因与解法**：MeoW 服务端对 `category` 字段有硬性 10 字符上限，统一改为 `'用户反馈'`（4 字符）；MeoW 昵称与 API Key 严格通过 Cloudflare Worker Secrets（`MEOW_NICKNAME` / `MEOW_API_KEY`）注入，绝不写入仓库源码或 `wrangler.toml`。
 
 ---
 

@@ -219,6 +219,9 @@ export function backendLabelOf(id: string): string {
   if (id === 'openclaw') {
     return 'OpenClaw';
   }
+  if (id === 'deveco') {
+    return 'DevEco Code';
+  }
   if (id === 'gemini') {
     return 'Gemini CLI';
   }
@@ -264,7 +267,8 @@ export function defaultBackendCapabilities(backend: string): BackendCapabilities
     backend === 'claude' ||
     backend === 'opencode' ||
     backend === 'antigravity' ||
-    backend === 'openclaw';
+    backend === 'openclaw' ||
+    backend === 'deveco';
   return {
     listExistingSessions: true,
     historyReplay: true,
@@ -278,7 +282,7 @@ export function defaultBackendCapabilities(backend: string): BackendCapabilities
     planMode: false,
     goalMode: false,
     compact: backend === 'codex',
-    fork: backend === 'codex' || backend === 'opencode',
+    fork: backend === 'codex' || backend === 'opencode' || backend === 'deveco',
     archivePin: isBuiltinExt,
     webConsole: false,
     renameSession: isBuiltinExt,

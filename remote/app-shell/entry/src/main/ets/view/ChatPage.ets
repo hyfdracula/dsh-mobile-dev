@@ -33,7 +33,7 @@ import {
 import { AppCtx } from '../common/AppCtx';
 import { ChatCache, ChatSnapshot } from '../common/Cache';
 import { buildTransparentHdsTitle } from '../common/Chrome';
-import { Drafts, ScrollBookmark } from '../common/Drafts';
+import { Drafts } from '../common/Drafts';
 import { isFeedbackEnabled } from '../common/Feedback';
 import { FilePart } from '../common/Files';
 import { dayLabel, sameDay } from '../common/Format';
@@ -85,6 +85,7 @@ import {
   fetchResolvedModelState,
   forkSessionNow,
   formatLinkBadge,
+  hasDeliveredMessageInSnapshot,
   mergeMessageList,
   modelLabelOf,
   pickLocalFileParts,
@@ -169,8 +170,9 @@ export struct ChatPage {
   private draftScrolledOnRestore: boolean = false;
   private draftScrollTimer: number = -1;
   private lastVisibleSeq: number = 0;
-  private pendingRestoreSeq: number = 0;
-  private restoreScrollDone: boolean = false;
+  private initListIdx: number = 0;
+  @State private listReady: boolean = false;
+  private listReadyTimer: number = -1;
   private runningHoldTimer: number = -1;
   private localQueueThumbs: Map<string, string[]> = new Map<string, string[]>();
   @State private atBottom: boolean = true;
@@ -297,17 +299,25 @@ export struct ChatPage {
     this.draftScrolledOnRestore = false;
     this.pendImgs = Drafts.getImages(this.param.id);
     this.pendFiles = Drafts.getFiles(this.param.id);
-    const savedScroll: ScrollBookmark | null = Drafts.getScrollBookmark(this.param.id);
-    if (savedScroll !== null && !savedScroll.atBottom && savedScroll.seq > 0) {
-      this.atBottom = false;
-      this.pendingRestoreSeq = savedScroll.seq;
-      this.restoreScrollDone = false;
+    this.atBottom = true;
+    this.lastVisibleSeq = 0;
+    // 首屏同步预水合本地缓存，配合 List(initialIndex) + 置底遮罩，首次与再次进入直接落底零顶闪
+    const bootSnap: ChatSnapshot | null = ChatCache.read(this.param.id);
+    if (bootSnap !== null && bootSnap.messages.length > 0) {
+      this.msgs = bootSnap.messages;
+      this.total = bootSnap.total;
+      this.running = bootSnap.running && (Date.now() - bootSnap.at < 12000);
+      this.fullCached = bootSnap.fullCached === true;
+      this.hasMore = bootSnap.messages.length < bootSnap.total;
+      this.cached = true;
+      this.loading = false;
+      this.lastVisibleSeq = bootSnap.messages[bootSnap.messages.length - 1].seq;
+      this.initListIdx = this.computeBottomListIndex();
+      this.listReady = false;
     } else {
-      this.atBottom = true;
-      this.pendingRestoreSeq = 0;
-      this.restoreScrollDone = true;
+      this.initListIdx = 0;
+      this.listReady = false;
     }
-    this.lastVisibleSeq = this.pendingRestoreSeq;
     AppStorage.setOrCreate('openSession', this.param.id);
     AppStorage.setOrCreate('pendingOpenSession', '');
     this.curModelId = this.param.model ?? '';
@@ -330,7 +340,6 @@ export struct ChatPage {
   aboutToDisappear(): void {
     Drafts.set(this.param.id, this.draft);
     Drafts.setAttachments(this.param.id, this.pendImgs, this.pendFiles);
-    Drafts.setScrollBookmark(this.param.id, this.lastVisibleSeq, this.atBottom);
     Drafts.flush();
     this.unpinKeyboard();
     AppStorage.setOrCreate('openSession', '');
@@ -339,6 +348,10 @@ export struct ChatPage {
     if (this.hdrTimer >= 0) {
       clearTimeout(this.hdrTimer);
       this.hdrTimer = -1;
+    }
+    if (this.listReadyTimer >= 0) {
+      clearTimeout(this.listReadyTimer);
+      this.listReadyTimer = -1;
     }
     if (this.draftScrollTimer >= 0) {
       clearTimeout(this.draftScrollTimer);
@@ -495,33 +508,124 @@ export struct ChatPage {
     return true;
   }
 
-  /** 恢复上次退出会话前向上翻阅的阅读位置。 */
-  private tryRestoreScrollPosition(): boolean {
-    if (this.restoreScrollDone || this.pendingRestoreSeq <= 0 || this.msgs.length === 0) {
-      return false;
+  /** 计算底部占位 ListItem 索引，供首次进页直接落底（零顶闪）。 */
+  private computeBottomListIndex(): number {
+    if (this.msgs.length === 0) {
+      return 0;
     }
-    let msgIdx: number = -1;
-    for (let i = 0; i < this.msgs.length; i++) {
-      if (this.msgs[i].seq >= this.pendingRestoreSeq) {
-        msgIdx = i;
+    let idx: number = 1;
+    if (this.hasMore) {
+      idx += 1;
+    }
+    idx += this.msgs.length;
+    if (this.shouldShowTypingBubble()) {
+      idx += 1;
+    }
+    if (this.errCard !== '') {
+      idx += 1;
+    }
+    return idx;
+  }
+
+  /** 首帧贴底落位并在布局稳定后淡入展示，消除首次进页闪现顶部再跳底部的抖动。 */
+  private revealAtBottomNow(): void {
+    if (!this.alive) {
+      return;
+    }
+    if (this.msgs.length === 0) {
+      this.listReady = true;
+      return;
+    }
+    const lastIdx: number = this.computeBottomListIndex();
+    try {
+      this.scroller.scrollToIndex(lastIdx, false, ScrollAlign.END);
+      this.scroller.scrollEdge(Edge.Bottom);
+    } catch (_e) {}
+    if (this.listReadyTimer >= 0) {
+      clearTimeout(this.listReadyTimer);
+    }
+    this.listReadyTimer = setTimeout(() => {
+      this.listReadyTimer = -1;
+      if (!this.alive) {
+        return;
+      }
+      try {
+        this.scroller.scrollToIndex(this.computeBottomListIndex(), false, ScrollAlign.END);
+        this.scroller.scrollEdge(Edge.Bottom);
+      } catch (_e) {}
+      this.atBottom = true;
+      this.listReady = true;
+    }, 32);
+  }
+
+  /** 返回与会话列表同序（置顶优先，其后按 updatedAt 降序）的未归档可切换会话列表。 */
+  private orderedSwitchSessions(): SessionRow[] {
+    const raw: SessionRow[] = this.api.cachedSessions();
+    const list: SessionRow[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      if (raw[i].archived !== true) {
+        list.push(raw[i]);
+      }
+    }
+    list.sort((a: SessionRow, b: SessionRow): number => {
+      const pa: number = a.pinned === true ? 1 : 0;
+      const pb: number = b.pinned === true ? 1 : 0;
+      if (pa !== pb) {
+        return pb - pa;
+      }
+      const ta: number = a.updatedAt !== undefined ? a.updatedAt : 0;
+      const tb: number = b.updatedAt !== undefined ? b.updatedAt : 0;
+      return tb - ta;
+    });
+    return list;
+  }
+
+  private adjacentSession(dir: number): SessionRow | null {
+    const list: SessionRow[] = this.orderedSwitchSessions();
+    let idx: number = -1;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === this.param.id) {
+        idx = i;
         break;
       }
     }
-    if (msgIdx < 0) {
-      msgIdx = 0;
+    if (idx < 0) {
+      return null;
     }
-    this.restoreScrollDone = true;
-    this.pendingRestoreSeq = 0;
-    this.atBottom = false;
-    const off: number = this.hasMore ? 2 : 1;
-    const targetListIdx: number = msgIdx + off;
-    setTimeout(() => {
-      if (!this.alive) return;
-      try {
-        this.scroller.scrollToIndex(targetListIdx, false, ScrollAlign.START);
-      } catch (_e) {}
-    }, 60);
-    return true;
+    const nextIdx: number = idx + dir;
+    if (nextIdx < 0 || nextIdx >= list.length) {
+      return null;
+    }
+    return list[nextIdx];
+  }
+
+  private adjacentSessionTitle(dir: number): string {
+    const row: SessionRow | null = this.adjacentSession(dir);
+    if (row === null) {
+      return '';
+    }
+    return row.title !== '' ? row.title : '会话';
+  }
+
+  /** 顶部标题胶囊左右轻扫切换相邻会话（原地替换路由栈顶，不堆积历史页）。 */
+  private switchToAdjacentSession(dir: number): void {
+    const target: SessionRow | null = this.adjacentSession(dir);
+    if (target === null) {
+      return;
+    }
+    this.hideKb();
+    Drafts.set(this.param.id, this.draft);
+    Drafts.setAttachments(this.param.id, this.pendImgs, this.pendFiles);
+    Drafts.flush();
+    Unread.markRead(target.id, undefined, target.title);
+    AppStorage.setOrCreate('themeSuppressUntil', Date.now() + 260);
+    const nextParam: ChatParam = {
+      id: target.id,
+      title: target.title !== '' ? target.title : '会话',
+      model: target.model !== undefined ? target.model.model : undefined,
+      effort: target.model !== undefined ? target.model.reasoningEffort : undefined
+    };
+    this.stack.replacePathByName('chat', nextParam, false);
   }
 
   private syncFlowVariant(): void {
@@ -981,7 +1085,7 @@ export struct ChatPage {
       };
       this.rescue = reconcileOutboxItems(this.param.id, synRes);
       this.markReadIfForeground();
-      if (wasBottom && !this.tryRestoreScrollPosition()) {
+      if (wasBottom) {
         setTimeout(() => {
           if (this.alive) this.scroller.scrollEdge(Edge.Bottom);
         }, 40);
@@ -1093,7 +1197,9 @@ export struct ChatPage {
         this.hasMore = snap.messages.length < snap.total;
         this.cached = true;
         this.loading = false;
-        if (!this.tryRestoreScrollPosition() && this.atBottom) {
+        if (!this.listReady) {
+          this.revealAtBottomNow();
+        } else if (this.atBottom) {
           setTimeout(() => {
             if (this.alive) this.scroller.scrollEdge(Edge.Bottom);
           }, 30);
@@ -1142,7 +1248,9 @@ export struct ChatPage {
       this.markReadIfForeground();
       const afterTail: string = nextMsgs.length === 0 ? '' :
         String(nextMsgs[nextMsgs.length - 1].seq) + ':' + String(nextMsgs[nextMsgs.length - 1].text.length);
-      if (!this.tryRestoreScrollPosition() && wasBottom && afterTail !== beforeTail) {
+      if (!this.listReady) {
+        this.revealAtBottomNow();
+      } else if (wasBottom && afterTail !== beforeTail) {
         setTimeout(() => {
           if (this.alive) this.scroller.scrollEdge(Edge.Bottom);
         }, 80);
@@ -1168,9 +1276,15 @@ export struct ChatPage {
         this.err = msg;
         this.showErrCard('', msg, Date.now());
       }
+      if (!this.listReady) {
+        this.listReady = true;
+      }
       if (!this.sseActive && this.poller === 0) this.startFallbackPoll();
     } finally {
       this.loading = false;
+      if (!this.listReady && this.msgs.length === 0) {
+        this.listReady = true;
+      }
     }
   }
 
@@ -2024,6 +2138,8 @@ export struct ChatPage {
     const imgs: ImagePart[] = this.pendImgs.slice();
     const files: FilePart[] = this.pendFiles.slice();
     const sentDraft: string = this.draft;
+    const sendStartedAt: number = Date.now();
+    const prevLastSeq: number = this.msgs.length > 0 ? this.msgs[this.msgs.length - 1].seq : 0;
     try {
       await dispatchOnlineSend(this.api, this.param.id, text, imgs, files, mode, idem, runningNow);
       if (runningNow && !steerNow) {
@@ -2074,7 +2190,53 @@ export struct ChatPage {
         }
       }, 48);
     } catch (e) {
-      this.err = (e as Error).message;
+      const errMsg: string = (e as Error).message ?? '';
+      // 回包丢包/超时二次对账：若服务端消息流或队列已真实收到本条消息，则静默按发送成功落盘，杜绝“已发出却误报失败”
+      const isHardReject: boolean = errMsg.indexOf('HTTP 400') >= 0 || errMsg.indexOf('HTTP 401') >= 0 ||
+        errMsg.indexOf('HTTP 403') >= 0 || errMsg.indexOf('HTTP 413') >= 0 ||
+        errMsg.startsWith('这台电脑拒绝') || errMsg.startsWith('还没连上');
+      let confirmedDelivered: boolean = false;
+      if (!isHardReject && Net.isOnline() && this.alive) {
+        try {
+          await new Promise<void>((resolve: () => void) => {
+            setTimeout(resolve, 550);
+          });
+          if (this.alive) {
+            const check: MessagesResult = await this.api.messages(this.param.id, 12, this.compactHistory);
+            if (hasDeliveredMessageInSnapshot(check, text, imgs.length, prevLastSeq, sendStartedAt)) {
+              confirmedDelivered = true;
+            }
+          }
+        } catch (_verifyErr) {
+        }
+      }
+      if (confirmedDelivered) {
+        if (this.draft === sentDraft || this.draft.trim() === text) {
+          this.draft = '';
+          Drafts.set(this.param.id, '');
+        }
+        Drafts.clearAttachments(this.param.id);
+        try {
+          this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
+            this.pendImgs = [];
+            this.pendFiles = [];
+            if (this.queueItems.length === 0) this.pendH = 0;
+          });
+        } catch (_e2) {
+          this.pendImgs = [];
+          this.pendFiles = [];
+          if (this.queueItems.length === 0) this.pendH = 0;
+        }
+        this.pendingKey = '';
+        this.atBottom = true;
+        Toast.ok('已发送');
+        await this.refreshSoft();
+        setTimeout(() => {
+          if (this.alive) this.scroller.scrollEdge(Edge.Bottom);
+        }, 48);
+        return;
+      }
+      this.err = errMsg;
       this.retryText = text;
       // 发送失败时严格保留输入框文字、待发图片/文件与幂等键，同时刷新本地草稿持久化，零丢失可直接点重发
       if (this.draft.trim() === '' && text !== '') {
@@ -2667,7 +2829,7 @@ export struct ChatPage {
 
       // 2. AI 思考中 25 种多色流光特效（5 种配色方案 × 5 种流体动效，仅 AI 活跃思考时挂载）
       if (this.isComposerFlowActive()) {
-        AiFlowGlow({ radius: Tokens.rCard, glowOpacity: 0.72, variant: this.flowVariant })
+        AiFlowGlow({ radius: Tokens.rCard, glowOpacity: 0.88, variant: this.flowVariant })
       }
     }
     .width('100%')
@@ -2699,10 +2861,15 @@ export struct ChatPage {
             effortLabel: this.headerEffortLabel(),
             linkState: resolveLinkState(this.online, this.linkMode),
             immersive: this.immersiveOn(),
+            prevSessionTitle: this.adjacentSessionTitle(-1),
+            nextSessionTitle: this.adjacentSessionTitle(1),
             onTap: (): void => {
               if (!this.sessionCaps().modelSwitch) return;
               this.hideKb();
               this.openModels();
+            },
+            onSwitchSession: (dir: number): void => {
+              this.switchToAdjacentSession(dir);
             }
           })
             .layoutWeight(1)
@@ -2792,8 +2959,8 @@ export struct ChatPage {
           .transition(TransitionEffect.OPACITY.animation({ duration: Motion.fade, curve: Motion.std }))
         }
 
-        // 消息流列表（L4 宽屏/折叠屏居中限宽 760vp）
-        List({ space: 0, scroller: this.scroller }) {
+        // 消息流列表（L4 宽屏/折叠屏居中限宽 760vp；首帧以 initialIndex 直达底部，零顶闪）
+        List({ space: 0, initialIndex: this.initListIdx, scroller: this.scroller }) {
           ListItem() { Row().width('100%').height(this.listTopSpacerHeight()) }
 
           if (this.hasMore) {
@@ -2968,6 +3135,14 @@ export struct ChatPage {
         .padding({ left: 14, right: 14 })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
+        .animation(null)
+        .opacity(this.listReady ? 1 : 0)
+        .animation({ duration: 90, curve: Motion.std })
+        .onAppear(() => {
+          if (!this.listReady && this.msgs.length > 0) {
+            this.revealAtBottomNow();
+          }
+        })
         .translate({ y: -this.kbVisualLift })
         .onScrollFrameBegin((offset: number, _state: ScrollState) => {
           if (this.kbH > 0) {
