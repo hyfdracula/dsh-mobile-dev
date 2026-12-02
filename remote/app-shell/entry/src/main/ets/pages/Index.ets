@@ -8,11 +8,13 @@ import { AppCtx } from '../common/AppCtx';
 import { AppIcon, ICON_DARK } from '../common/AppIcon';
 import { isLanUrl } from '../common/ApiUtil';
 import { Tokens } from '../common/Tokens';
-import { ChatParam } from '../common/Types';
+import { ChatParam, DeskDetailParam } from '../common/Types';
+import { DeskClient } from '../common/DeskClient';
 import { applyTheme, bumpThemeRevNow, markThemeTransition, resolveDark, THEME_AUTO } from '../common/Theme';
 import { LegalDocKind } from '../common/LegalDocs';
 import { LegalSheet } from '../view/LegalSheet';
 import { ChatPage } from '../view/ChatPage';
+import { DeskDetailPage } from '../view/desk/DeskDetailPage';
 import { ExtrasPanel } from '../view/ExtrasPanel';
 import { PresetsPage } from '../view/PresetsPage';
 import { PairPage } from '../view/PairPage';
@@ -578,6 +580,7 @@ struct Index {
     }
     this.themeMode = th;
     this.applyThemeNow();
+    DeskClient.restoreUnlockState();
     if (this.privacyAccepted) {
       Net.start();
       PushBridge.activateAfterPrivacy();
@@ -914,7 +917,7 @@ struct Index {
       }
       const params: Object[] = [];
       for (let i = 0; i < names.length; i++) {
-        params.push(this.stack.getParamByIndex(i) as ChatParam);
+        params.push(this.stack.getParamByIndex(i) as Object);
       }
       this.stack.clear(false);
       const rev: number = ++this.navRev;
@@ -1104,11 +1107,13 @@ struct Index {
   }
 
   @Builder
-  pageMap(name: string, param: ChatParam) {
+  pageMap(name: string, param: Object) {
     if (name === 'chat') {
-      ChatPage({ api: this.api, param: param })
+      ChatPage({ api: this.api, param: param as ChatParam })
     } else if (name === 'presets') {
-      PresetsPage({ api: this.api, param: param })
+      PresetsPage({ api: this.api, param: param as ChatParam })
+    } else if (name === 'desk_detail') {
+      DeskDetailPage({ param: param as DeskDetailParam })
     } else if (name === 'remote_desktop') {
       HdsNavDestination() {
         ExtrasPanel({

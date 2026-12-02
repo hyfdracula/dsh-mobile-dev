@@ -41,6 +41,17 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.3.5',
+    date: '2026-12-03',
+    channel: 'dev',
+    summary: '内嵌开发者原生工单台（默认隐藏，验证密码后开启底部「工单」栏），支持手机秒开工单、查看私有截图/折叠日志、一键派给本机 AGY 修复与直接回复应用内用户',
+    items: [
+      '开发者工单台原生客户端（DeskClient.ets + DeskModels.ets）：直连云端 Feedback Desk，使用 Bearer 令牌鉴权并将凭据加密存入鸿蒙系统 Asset Store（401 自动静默续登），内置本地 preferences 秒开缓存及私有截图带鉴权缓存到本地 file://',
+      '原生工单列表与详情页（DeskTabPage.ets + DeskDetailPage.ets + DeskLoginSheet.ets）：顶部按应用筛选与四阶段分段（待处理 / AGY 中 / 已完成 / 应用内）、原生下拉刷新与搜索、截图横向画廊直连全屏看图、MdBody 渲染正文与 AGY 报告、诊断日志默认折叠并支持一键复制、底部拇指栏半模态抽屉一键派单给 AGY 或回复 App 用户',
+      '无打扰按需解锁（ShellPage.ets + SettingsPage.ets + AboutPanel.ets + Index.ets）：普通用户底部栏保持「会话 | 设置」两栏；开发者可在「设置 -> 关于与协议 -> 开发者工单台」或长按设置底部版本号验证后解锁第三栏「工单」及未读角标',
+    ],
+  },
+  {
     version: 'v3.3.4',
     date: '2026-12-02',
     channel: 'dev',
