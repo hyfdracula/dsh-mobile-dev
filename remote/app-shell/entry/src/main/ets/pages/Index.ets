@@ -413,12 +413,21 @@ struct Index {
   }
 
   private closeBigImg(): void {
+    if (this.bigImg === '') {
+      return;
+    }
     if (Motion.isVivid(this.motionMode) && this.bigImgGeoId !== '') {
       this.getUIContext().animateTo(Motion.moveOpts(this.motionMode), () => {
         this.bigImg = '';
       });
+      setTimeout(() => {
+        if (this.bigImg === '') {
+          this.bigImgGeoId = '';
+        }
+      }, 320);
     } else {
       this.bigImg = '';
+      this.bigImgGeoId = '';
     }
   }
 
@@ -1120,6 +1129,10 @@ struct Index {
       .hideBackButton(true)
       .backgroundColor(this.themeBg)
       .onBackPressed(() => {
+        if (this.bigImg !== '') {
+          this.closeBigImg();
+          return true;
+        }
         if (this.rdFullscreen) {
           this.rdFsExitTick += 1;
           return true;
@@ -1286,14 +1299,49 @@ struct Index {
             .transition(TransitionEffect.OPACITY.animation({ duration: Motion.fade, curve: Motion.std }))
           Image(this.bigImg)
             .width('100%')
+            .height('100%')
+            .padding({ top: this.topInset, bottom: this.bottomInset })
             .objectFit(ImageFit.Contain)
             .geometryTransition(Motion.geoId(this.bigImgGeoId, this.motionMode), { follow: false })
+          Row() {
+            Image($r('app.media.ic_close'))
+              .width(14)
+              .height(14)
+              .fillColor('#FFFFFF')
+          }
+          .id('big_img_close')
+          .width(36)
+          .height(36)
+          .borderRadius(18)
+          .backgroundColor('#88000000')
+          .border({ width: 0.8, color: '#44FFFFFF' })
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .position({ x: '100%', y: this.topInset + 12 })
+          .translate({ x: -52 })
+          .accessibilityText('关闭预览')
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+          .onClick(() => {
+            Haptics.soft();
+            this.closeBigImg();
+          })
         }
         .width('100%')
         .height('100%')
+        .zIndex(999)
+        .hitTestBehavior(HitTestMode.Block)
         .onClick(() => {
           this.closeBigImg();
         })
+        .gesture(
+          PanGesture({ direction: PanDirection.Vertical, distance: 12 })
+            .onActionEnd((ev: GestureEvent) => {
+              if (ev.offsetY > 60) {
+                Haptics.soft();
+                this.closeBigImg();
+              }
+            })
+        )
       }
     }
     .width('100%')

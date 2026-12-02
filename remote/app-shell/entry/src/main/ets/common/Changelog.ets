@@ -41,6 +41,37 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.3.4',
+    date: '2026-12-02',
+    channel: 'dev',
+    summary: '修复长消息展开后底部「收起长文」按钮右侧裁切并统一为双态全宽大胶囊，修复全屏预览聊天框导入图片时系统返回直接退出上一级的问题',
+    items: [
+      '聊天长气泡按钮重塑（ChatBubbleItem.ets）：用户与助手长文本气泡的「展开全文 / 收起长文」统一为等宽居中大长胶囊按钮（用户气泡精确锁宽 270vp 对齐 300vp 容器与 15vp 两侧留白），彻底根治展开后右侧「收起长文」被裁切的问题',
+      '全屏看图返回拦截与交互完善（ChatPage.ets + Index.ets + SettingsPage.ets + FeedbackPage.ets）：在所有 HdsNavDestination 的 onBackPressed() 首位优先拦截 bigImg 全屏预览（修复 HarmonyOS Navigation 顶层子页优先吞掉系统返回导致退出聊天页而非关图的问题）；点击输入框导入缩略图预览前自动收起软键盘，大图补齐 height(100%) 防长截图溢出、右上角关闭圆钮与下滑关闭手势',
+    ],
+  },
+  {
+    version: 'v3.3.3',
+    date: '2026-12-02',
+    channel: 'dev',
+    summary: '适配独立统一工单平台：移除 DSH 桌面端冗余的「用户反馈」面板与代理路由，并修复手机端工单应用隔离及开发者回复徽标',
+    items: [
+      '电脑端网关（client/index.ts + panel.ts）：删除原内嵌在 DSH 设置中的「用户反馈」面板（FeedbackSection.tsx）及 4 条 /api/dsh-mobile/panel/feedback/* 代理路由，工单审核与回复全部收敛至独立统一工单系统',
+      '鸿蒙客户端（Feedback.ets + FeedbackDetailView.ets）：提交工单显式附带 app: agent-mobile，拉取「我的反馈」追加 ?app=agent-mobile 实现多应用隔离；新增 isDevReply() 统一兼容 author/from 为 dev 与 admin，修复统一工单系统回复在手机端误显示为「用户」徽标的问题',
+    ],
+  },
+  {
+    version: 'v3.3.2',
+    date: '2026-12-02',
+    channel: 'dev',
+    summary: '根治 Antigravity 任务完成后底部永久残留「正在桌面端处理你的消息…」幽灵思考气泡的缺陷，并补齐双端权威尾 seq 截断与本地缓存自愈',
+    items: [
+      '桌面端网关（antigravity-backend.ts + openclaw-backend.ts）：移除手机等待落盘窗口期人为合成的「正在桌面端处理你的消息… / 正在桌面端启动新会话…」占位助手气泡（避免临时抬高 seq 污染后续对齐），改为由客户端运行态 TypingBubble 原生展示；phoneTurnBuffer 升级为每次读取即时淘汰已匹配、已被新落盘回合超越或超时的条目并兼容剥离图片尾标比对',
+      '双端权威尾号同步协议（routes/backends.ts + routes/sessions.ts + ApiTypes.ets + SessionApi.ets）：所有会话的 /messages 接口与 SSE 推送统一回传权威 lastSeq（完整兼容 DSH 非连续 seq 与外部引擎连续 seq）',
+      '鸿蒙端消息合并与缓存自愈（ChatHelpers.ets + ChatPage.ets）：mergeMessageList、load、refreshSoft、pollOnce 与 SSE 更新全面接入权威 lastSeq 超尾裁剪，并在非运行态及冷启动读取 ChatCache 时自动剔除历史残留的桌面占位思考气泡，已污染的本地会话首次进入即可原地自愈清除',
+    ],
+  },
+  {
     version: 'v3.3.1',
     date: '2026-12-02',
     channel: 'dev',

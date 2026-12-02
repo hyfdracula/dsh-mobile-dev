@@ -1150,6 +1150,12 @@ export struct SettingsPage {
     .hideBackButton(true)
     .backgroundColor(this.themeBg)
     .onBackPressed(() => {
+      const openImg: string | undefined = AppStorage.get<string>('bigImg');
+      if (openImg !== undefined && openImg !== '') {
+        AppStorage.setOrCreate('bigImg', '');
+        AppStorage.setOrCreate('bigImgGeoId', '');
+        return true;
+      }
       if (this.readingMounted) {
         Haptics.soft();
         this.closeReadingSheet();
