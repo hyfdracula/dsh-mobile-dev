@@ -592,6 +592,8 @@ export interface ApiInfo {
   host: string;
   port: number;
   hostId?: string;
+  publicUrl?: string;
+  allowRemote?: boolean;
   e2ee?: boolean;
   e2eePub?: string;
   plan?: boolean;
@@ -731,6 +733,8 @@ export interface InfoResp {
   port: number;
   addresses?: string[];
   hostId?: string;
+  publicUrl?: string;
+  allowRemote?: boolean;
   e2ee?: boolean;
   e2eePub?: string;
   plan?: boolean;

@@ -247,7 +247,7 @@
       - ③ `ChatPage.send()` 在捕获非 4xx 传输/超时异常后、弹出失败提示前，先静默等待 `550ms` 拉取服务端最新消息与队列做送达对账（`hasDeliveredMessageInSnapshot`），已送达则静默按成功落盘；
       - ④ 外部引擎（如 Antigravity）在用户气泡末尾附加 `\n[已附带 N 张图片]` 且不填 `images[]`，导致 `Outbox.settle()` 精确字符串比对永远失败并滞留 `未发出 1`；现由 `normalizeOutboxCompareText()` 剥离手机头与附件尾标做归一化前缀对账，并由 `reconcileOutboxItems()` 解析 `[已附带 N 张图片]` 计数补全纯图消息核销。
 
-### 5.2 Windows 电脑端网关与多引擎二十八大深坑
+### 5.2 Windows 电脑端网关与多引擎二十九大深坑
 
 1. **Windows CLI 子进程派生与进程树清理坑**
    - Windows 下 npm 全局命令多为 `.cmd` / `.ps1` 批处理包装，直接 `child_process.spawn('claude', ...)` 会报 `ENOENT` 或 `EINVAL`；所有外部 CLI 必须经 `gateway/src/backends/process-util.ts` 的 `resolveCliCommand` 解析真实入口并经 `spawnCli` 启动，中断或超时回收必须调用 `killProcessTree`（`taskkill /T /F`）清理整棵子进程树。
@@ -370,6 +370,10 @@
 28. **历史重装残留僵尸 `pushTargets` 引发单回合多次串行推送与配额浪费坑**
     - **现象**：单次对话回合完成时，网关日志连续打印多条间隔 ~1 秒的 `push sent` 记录，拖慢异步推送且成倍消耗中继每日配额。
     - **根因与解法**：测试期反复卸载重装客户端会更换 `installId` 与华为 Push Token，旧条目长期滞留在 `dsh-mobile.json` 的 `pushTargets` 数组中（旧上限 16 条且无过期淘汰），`NotifyMonitor.dispatchPush()` 逐条串行 `await postToRelay` 且仅在收到 `invalid_token` 时清理。现由 `state.ts` 将 `pushTargets` 按 `deviceId` 与 `pushToken` 双重去重、自动剔除超过 30 天的僵尸记录并收紧上限至 8 条；`notify-monitor.ts` 改为 `Promise.allSettled` 并行投递、在推送日志记录 8 位短 `dev=` 标识便于溯源，并在中继返回 `invalid_token` / `invalid_relay_secret` / `bad_token` / `missing_relay_secret` 或 HTTP `401/403/410` 时立即自动移除失效目标。
+
+29. **局域网扫码配对丢失 `publicUrl` 且家用宽带裸 IPv6 劫持公网入口导致切蜂窝后公网连不上坑（FB-261202-3775）**
+    - **现象**：手机在家庭 Wi-Fi 下扫码或粘贴连接令牌配对成功，切到蜂窝移动网络后所有 E2EE 握手与接口请求全部 `Operation timeout`，诊断日志显示 `rebase wan=http://[2409:...]:8901 lan=http://192.168.1.5:8901`（真正的 `https://` 公网隧道地址未被保存）。
+    - **根因与解法**：三重缺陷叠加——① 网关 `index.ts` 的 `/api/pair/claim`、`/api/pair/remote/poll` 与 `/api/info` 均未回传 `publicUrl`，却把本机全局 IPv6 放进 `lan[]`；② 客户端 `PairPage.ets` 配对命中局域网时丢弃了二维码里自带的 `https://` 备选地址；③ `Machines.ets` `mergeUrlsInto()` 扫描 `lan[]` 寻找首个 `!isLanUrl(u)` 写入 `target.wan`，而中国宽带运营商分配的全局 IPv6（`2408:/2409:/240e:`）不命中 `fe80/fc/fd` 被误判为公网地址并劫持了 `wan`，但家用路由器/光猫默认开启 IPv6 SPI 防火墙丢弃一切入站 8901 连接。现由网关在 `/api/pair/claim`、`/api/pair/remote/poll`、`/api/info` 统一回传 `publicUrl` 并在 `claimLan` 剔除裸 IPv6（同时尾附 `tunnelUrl` 向下兼容 `<= 3.3.0` 旧客户端）；客户端 `ApiUtil.ets` 新增 `isRawIpv6Url()`，`Machines.ets` 按 `wanPriority`（`HTTPS=3 > 公网域名/IPv4=2 > 裸 IPv6=1 > 局域网=0`）合并地址且严禁从 `lan[]` 提拔裸 IPv6 冒充公网入口；`PairPage.ets` 优先保存 `res.publicUrl` 或二维码中的 `https://` 地址；`Index.ets` `syncHostMeta()` 结合 `DeviceApi.info()` 与 `ApiTransport.updateWanBase()` 在每次连通 `/api/info` 时自动自愈已配对设备的 `wan`，`ApiTransport.poke()` 切回公网同步刷新 `linkMode`。
 
 ---
 

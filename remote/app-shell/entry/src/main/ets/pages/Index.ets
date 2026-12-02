@@ -303,7 +303,25 @@ struct Index {
       if (active !== null) {
         const hid: string = info.hostId !== undefined ? info.hostId : '';
         const pub: string = info.e2eePub !== undefined ? info.e2eePub : '';
-        Machines.updateMeta(active.id, hid, pub, this.api.lanCandidates());
+        const pubUrl: string = info.publicUrl !== undefined ? info.publicUrl.trim() : '';
+        const updated = Machines.updateMeta(
+          active.id,
+          hid,
+          pub,
+          this.api.lanCandidates(),
+          pubUrl,
+          this.api.isLan()
+        );
+        if (updated !== null && updated.wan !== '' && updated.wan !== this.wanBase) {
+          this.wanBase = updated.wan;
+          this.api.updateWanBase(updated.wan);
+          try {
+            const p = await preferences.getPreferences(AppCtx.ability(), PREF_STORE);
+            await p.put('base', updated.wan);
+            await p.flush();
+          } catch (_e) {
+          }
+        }
       }
       void PushBridge.syncToGateway(this.api);
     } catch (e) {

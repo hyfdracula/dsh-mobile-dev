@@ -41,6 +41,17 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.3.1',
+    date: '2026-12-02',
+    channel: 'dev',
+    summary: '根治局域网扫码配对后公网蜂窝网络连不上（裸 IPv6 劫持公网入口）的关键缺陷，并支持已配对设备自动自愈公网隧道地址（FB-261202-3775）',
+    items: [
+      '电脑端网关（gateway/src/index.ts）：/api/pair/claim、/api/pair/remote/poll 与 /api/info 统一回传已配置的公网隧道地址 publicUrl，同时过滤掉家用路由器默认拦截入站的裸 IPv6 地址，避免局域网配对丢失公网隧道入口（同时向下兼容旧版客户端）',
+      '鸿蒙端地址合并与配对保存（ApiUtil.ets + Machines.ets + PairPage.ets）：引入公网入口优先级评分（HTTPS 隧道 > 公网域名/IPv4 > 裸 IPv6），彻底禁止从局域网地址列表 lan[] 中提拔裸 IPv6（如 2409:...）冒充公网入口；扫码或口令配对命中局域网时自动保留网关回传或二维码携带的 HTTPS 隧道地址',
+      '已配对设备零重配自动自愈与链路状态同步（Index.ets + ApiTransport.ets）：syncHostMeta 在每次读取 /api/info 时自动校验并自愈更新电脑公网隧道地址（原地替换不中断当前局域网连接），同时补齐 poke 切回公网后的链路状态徽标同步与蜂窝失联即刻降级',
+    ],
+  },
+  {
     version: 'v3.3.0',
     date: '2026-12-02',
     channel: 'release',
