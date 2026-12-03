@@ -1,5 +1,6 @@
 import { DeskClient } from '../../common/DeskClient';
 import { Haptics } from '../../common/Haptics';
+import { ImagePart, pickImages } from '../../common/Images';
 import { Mat } from '../../common/Mat';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
@@ -9,32 +10,58 @@ import {
   DeskBadgeStyle,
   DeskBootstrap,
   DeskCfTicket,
+  DeskCreateImgPayload,
   DeskGhIssue,
+  DeskWorkerActiveJob,
+  DeskWorkerStatus,
   deskAccentColor,
   deskAgentBadge,
   deskAppLabel,
   deskCfStatusBadge,
   deskClassifyBucket,
   deskCleanTitle,
+  deskFormatDuration,
+  deskFullTime,
   deskRelTime
 } from './DeskModels';
 
-interface AppTabOpt {
-  id: string;
-  label: string;
-}
+const WF_STAGE_OPTIONS: SegmentOption[] = [
+  { id: 'todo', label: '待处理' },
+  { id: 'running', label: '修单中' },
+  { id: 'accept', label: '待验收' },
+  { id: 'done', label: '已完结' }
+];
 
-const APP_FILTERS: AppTabOpt[] = [
+const APP_FILTER_OPTIONS: SegmentOption[] = [
   { id: 'all', label: '全部' },
+  { id: 'balabala', label: 'BalaBala' },
+  { id: 'agent-mobile', label: 'Agent' }
+];
+
+const NEW_APP_OPTIONS: SegmentOption[] = [
   { id: 'balabala', label: 'BalaBala' },
   { id: 'agent-mobile', label: 'Agent Mobile' }
 ];
 
+const NEW_KIND_OPTIONS: SegmentOption[] = [
+  { id: 'bug', label: '缺陷' },
+  { id: 'feature', label: '需求' },
+  { id: 'question', label: '疑问' }
+];
+
+const NEW_PRIO_OPTIONS: SegmentOption[] = [
+  { id: 'high', label: '高优' },
+  { id: 'medium', label: '中' },
+  { id: 'low', label: '低' }
+];
+
 /**
- * 原生开发者工单台主 Tab：
- * - 秒开本地 preferences SWR 缓存，后台静默刷新；
- * - 顶部 1 行应用切换 + 4 段工作流（待处理 / AGY 中 / 已完成 / 应用内）；
- * - 支持下拉刷新、实时搜索、一键全部标已读，点击任意卡片推入原生详情页。
+ * 旗舰原生开发者工单台主 Tab：
+ * - 单行极简顶栏：应用筛选胶囊 + 本机 AGY Worker 实时在线/修单状态灯 + 搜索/刷新/更多；
+ * - 四段真实闭环流程（待处理 / 修单中 / 待验收 / 已完结），无拥挤数字角标；
+ * - 实时 Worker 进度横幅 + 待验收直达提醒 + 列表项左滑快捷操作（派给 AGY / 一键验收 / 关闭 / 中止）；
+ * - 后台静默预取 Top 5 活跃工单详情与首图，点击秒开；
+ * - 右下角液态玻璃悬浮「+」新建工单并支持选图与创建后自动派单。
  */
 @Component
 export struct DeskTabPage {
@@ -51,9 +78,10 @@ export struct DeskTabPage {
 
   @State private issues: DeskGhIssue[] = [];
   @State private cfTickets: DeskCfTicket[] = [];
+  @State private worker: DeskWorkerStatus | null = null;
   @State private lastSyncAt: number = 0;
   @State private appFilter: string = 'all';
-  @State private wfTab: string = 'todo';
+  @State private wfTab: string = 'todo'; // 'todo' | 'running' | 'accept' | 'done' | 'cf'
   @State private searching: boolean = false;
   @State private query: string = '';
   @State private syncing: boolean = false;
@@ -61,7 +89,22 @@ export struct DeskTabPage {
   @State private loadedOnce: boolean = false;
   @State private errText: string = '';
 
+  // Single unified bottom sheet ('create' | 'more')
+  @State private sheetOpen: boolean = false;
+  @State private sheetKind: string = '';
+  @State private sheetBusy: boolean = false;
+
+  // Create Ticket form state
+  @State private newApp: string = 'balabala';
+  @State private newKind: string = 'bug';
+  @State private newPrio: string = 'medium';
+  @State private newTitle: string = '';
+  @State private newBody: string = '';
+  @State private newDispatch: boolean = true;
+  @State private newImgs: ImagePart[] = [];
+
   private bootDone: boolean = false;
+  private pollTimer: number = -1;
 
   aboutToAppear(): void {
     const cached: DeskBootstrap | null = DeskClient.loadCached();
@@ -70,6 +113,33 @@ export struct DeskTabPage {
       this.loadedOnce = true;
     }
     void this.refreshBootstrap(true);
+    this.startLivePoll();
+  }
+
+  aboutToDisappear(): void {
+    if (this.pollTimer !== -1) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = -1;
+    }
+  }
+
+  private startLivePoll(): void {
+    if (this.pollTimer !== -1) {
+      return;
+    }
+    this.pollTimer = setInterval(() => {
+      if (this.shellTab === 1 && !this.syncing) {
+        void this.pollWorkerLite();
+      }
+    }, 20000);
+  }
+
+  private async pollWorkerLite(): Promise<void> {
+    try {
+      const data: DeskBootstrap = await DeskClient.bootstrap(true, true);
+      this.applyBootstrap(data);
+    } catch (_e) {
+    }
   }
 
   private onDeskDirty(): void {
@@ -88,7 +158,7 @@ export struct DeskTabPage {
   private onShellTab(): void {
     if (this.shellTab === 1 && !this.syncing) {
       const ageSec: number = Math.floor(Date.now() / 1000) - this.lastSyncAt;
-      if (!this.bootDone || ageSec > 60) {
+      if (!this.bootDone || ageSec > 45) {
         void this.refreshBootstrap(false);
       }
     }
@@ -97,9 +167,11 @@ export struct DeskTabPage {
   private applyBootstrap(data: DeskBootstrap): void {
     this.issues = data.github_issues !== undefined ? data.github_issues : [];
     this.cfTickets = data.cf_tickets !== undefined ? data.cf_tickets : [];
+    this.worker = data.worker !== undefined ? data.worker : null;
     this.lastSyncAt = data.sync !== undefined ? data.sync.last_sync_at : 0;
     this.loadedOnce = true;
     this.errText = '';
+    DeskClient.prefetchTopIssues(this.issues, 5);
   }
 
   private async refreshBootstrap(allowAutoSync: boolean): Promise<void> {
@@ -108,7 +180,7 @@ export struct DeskTabPage {
     }
     this.syncing = true;
     try {
-      const data: DeskBootstrap = await DeskClient.bootstrap(true);
+      const data: DeskBootstrap = await DeskClient.bootstrap(true, false);
       this.applyBootstrap(data);
       this.bootDone = true;
       const ageSec: number = Math.floor(Date.now() / 1000) - this.lastSyncAt;
@@ -165,31 +237,7 @@ export struct DeskTabPage {
     return false;
   }
 
-  private countOpenForApp(appId: string): number {
-    let n: number = 0;
-    for (let i = 0; i < this.issues.length; i++) {
-      const it: DeskGhIssue = this.issues[i];
-      if (deskClassifyBucket(it) === 'done') {
-        continue;
-      }
-      if (appId === 'all' || it.app === appId) {
-        n += 1;
-      }
-    }
-    return n;
-  }
-
   private countBucket(bucket: string): number {
-    if (bucket === 'cf') {
-      let n: number = 0;
-      for (let i = 0; i < this.cfTickets.length; i++) {
-        const t: DeskCfTicket = this.cfTickets[i];
-        if (this.matchesApp(t.app) && (t.status === 'open' || t.status === 'doing')) {
-          n += 1;
-        }
-      }
-      return n;
-    }
     let n: number = 0;
     for (let i = 0; i < this.issues.length; i++) {
       const it: DeskGhIssue = this.issues[i];
@@ -200,14 +248,75 @@ export struct DeskTabPage {
     return n;
   }
 
-  private wfSegmentOptions(): SegmentOption[] {
-    const opts: SegmentOption[] = [
-      { id: 'todo', label: '待处理 ' + String(this.countBucket('todo')) },
-      { id: 'agy', label: 'AGY ' + String(this.countBucket('agy')) },
-      { id: 'done', label: '完成 ' + String(this.countBucket('done')) },
-      { id: 'cf', label: '应用内 ' + String(this.countBucket('cf')) }
-    ];
-    return opts;
+  private countUnlinkedCf(): number {
+    let n: number = 0;
+    for (let i = 0; i < this.cfTickets.length; i++) {
+      const t: DeskCfTicket = this.cfTickets[i];
+      const linked: boolean = t.linked_issue_numbers !== undefined && t.linked_issue_numbers.length > 0;
+      if (!linked && (t.status === 'open' || t.status === 'doing')) {
+        n += 1;
+      }
+    }
+    return n;
+  }
+
+  private activeWorkerJob(): DeskWorkerActiveJob | null {
+    if (this.worker === null || !this.worker.online) {
+      return null;
+    }
+    if (this.worker.active_jobs === undefined || this.worker.active_jobs.length === 0) {
+      return null;
+    }
+    return this.worker.active_jobs[0];
+  }
+
+  private workerDotColor(): string {
+    if (this.syncing) {
+      return Tokens.accent;
+    }
+    const job: DeskWorkerActiveJob | null = this.activeWorkerJob();
+    if (job !== null) {
+      return Tokens.askInk;
+    }
+    if (this.worker !== null && this.worker.online) {
+      return Tokens.ok;
+    }
+    return Tokens.dim2;
+  }
+
+  private workerPillLabel(): string {
+    if (this.syncing) {
+      return '同步中';
+    }
+    const job: DeskWorkerActiveJob | null = this.activeWorkerJob();
+    if (job !== null) {
+      return '修 #' + String(job.issue_number);
+    }
+    if (this.worker !== null && this.worker.online) {
+      return '在线';
+    }
+    return '离线';
+  }
+
+  private cycleAppFilter(): void {
+    Haptics.tap();
+    if (this.appFilter === 'all') {
+      this.appFilter = 'balabala';
+    } else if (this.appFilter === 'balabala') {
+      this.appFilter = 'agent-mobile';
+    } else {
+      this.appFilter = 'all';
+    }
+  }
+
+  private currentAppPillText(): string {
+    if (this.appFilter === 'balabala') {
+      return 'BalaBala';
+    }
+    if (this.appFilter === 'agent-mobile') {
+      return 'Agent Mobile';
+    }
+    return '全部应用';
   }
 
   private filteredIssues(): DeskGhIssue[] {
@@ -265,6 +374,17 @@ export struct DeskTabPage {
     this.rootStack.pushPathByName('desk_detail', p);
   }
 
+  private openIssueByNumber(num: number, fallbackTitle: string): void {
+    Haptics.tap();
+    const p: DeskDetailParam = {
+      kind: 'gh',
+      issueNum: num,
+      cfId: '',
+      title: fallbackTitle
+    };
+    this.rootStack.pushPathByName('desk_detail', p);
+  }
+
   private openCfTicket(t: DeskCfTicket): void {
     Haptics.tap();
     if (t.unread === true) {
@@ -280,86 +400,382 @@ export struct DeskTabPage {
     this.rootStack.pushPathByName('desk_detail', p);
   }
 
+  private async quickDispatchIssue(it: DeskGhIssue): Promise<void> {
+    Haptics.tap();
+    try {
+      const appSlug: string = it.app !== '' ? it.app : 'balabala';
+      await DeskClient.dispatchIssue(it.number, '', 'fix', appSlug);
+      Haptics.success();
+      Toast.ok('已派单给 AGY (#' + String(it.number) + ')');
+    } catch (e) {
+      Toast.err((e as Error).message || '派单失败');
+    }
+  }
+
+  private async quickAcceptIssue(it: DeskGhIssue): Promise<void> {
+    Haptics.tap();
+    try {
+      const ver: string = it.release_version !== undefined && it.release_version !== ''
+        ? it.release_version + ' 测试版' : '最新版本';
+      const reply: string = it.linked_cf_ids.length > 0
+        ? '问题已修复并发布 ' + ver + '，欢迎更新体验，如有其他问题随时反馈！'
+        : '';
+      await DeskClient.acceptIssue(it.number, reply, true, 'done');
+      Haptics.success();
+      Toast.ok('工单 #' + String(it.number) + ' 已验收完结');
+    } catch (e) {
+      Toast.err((e as Error).message || '验收失败');
+    }
+  }
+
+  private async quickCloseIssue(it: DeskGhIssue): Promise<void> {
+    Haptics.tap();
+    try {
+      await DeskClient.setIssueState(it.number, 'closed');
+      Haptics.success();
+      Toast.ok('已关闭工单 #' + String(it.number));
+    } catch (e) {
+      Toast.err((e as Error).message || '关闭失败');
+    }
+  }
+
+  private async quickCancelIssue(it: DeskGhIssue): Promise<void> {
+    Haptics.tap();
+    try {
+      await DeskClient.cancelWorkerIssue(it.number);
+      Haptics.success();
+      Toast.ok('已下发远程中止指令 (#' + String(it.number) + ')');
+    } catch (e) {
+      Toast.err((e as Error).message || '发送中止失败');
+    }
+  }
+
+  private openTabSheet(kind: string): void {
+    Haptics.tap();
+    this.sheetKind = kind;
+    this.sheetBusy = false;
+    if (kind === 'create') {
+      this.newApp = this.appFilter === 'agent-mobile' ? 'agent-mobile' : 'balabala';
+      this.newKind = 'bug';
+      this.newPrio = 'medium';
+      this.newTitle = '';
+      this.newBody = '';
+      this.newDispatch = true;
+      this.newImgs = [];
+    }
+    this.sheetOpen = true;
+  }
+
+  private closeTabSheet(): void {
+    this.sheetOpen = false;
+    this.sheetBusy = false;
+  }
+
+  private async pickNewTicketImages(): Promise<void> {
+    const remain: number = 3 - this.newImgs.length;
+    if (remain <= 0) {
+      return;
+    }
+    try {
+      const picked: ImagePart[] = await pickImages(remain);
+      if (picked.length > 0) {
+        const next: ImagePart[] = [];
+        for (let i = 0; i < this.newImgs.length; i++) {
+          next.push(this.newImgs[i]);
+        }
+        for (let i = 0; i < picked.length && next.length < 3; i++) {
+          next.push(picked[i]);
+        }
+        this.newImgs = next;
+      }
+    } catch (_e) {
+      Toast.err('选择图片失败');
+    }
+  }
+
+  private removeNewImg(idx: number): void {
+    const next: ImagePart[] = [];
+    for (let i = 0; i < this.newImgs.length; i++) {
+      if (i !== idx) {
+        next.push(this.newImgs[i]);
+      }
+    }
+    this.newImgs = next;
+  }
+
+  private async submitCreateTicket(): Promise<void> {
+    if (this.sheetBusy) {
+      return;
+    }
+    const title: string = this.newTitle.trim();
+    if (title === '') {
+      Toast.err('请输入工单标题');
+      return;
+    }
+    this.sheetBusy = true;
+    try {
+      const imgs: DeskCreateImgPayload[] = [];
+      for (let i = 0; i < this.newImgs.length; i++) {
+        const p: ImagePart = this.newImgs[i];
+        const item: DeskCreateImgPayload = { name: p.name, base64: p.data };
+        imgs.push(item);
+      }
+      const created: DeskGhIssue = await DeskClient.createIssue(
+        this.newApp,
+        this.newKind,
+        this.newPrio,
+        title,
+        this.newBody.trim(),
+        imgs,
+        this.newDispatch
+      );
+      this.wfTab = deskClassifyBucket(created);
+      this.closeTabSheet();
+      Haptics.success();
+      Toast.ok(this.newDispatch
+        ? '已创建 #' + String(created.number) + ' 并派给 AGY'
+        : '已创建工单 #' + String(created.number));
+      this.openGhIssue(created);
+    } catch (e) {
+      Toast.err((e as Error).message || '创建工单失败');
+    } finally {
+      this.sheetBusy = false;
+    }
+  }
+
+  private async doMarkAllRead(): Promise<void> {
+    this.closeTabSheet();
+    try {
+      await DeskClient.markAllRead();
+      Haptics.success();
+      Toast.ok('已全部标为已读');
+    } catch (e) {
+      Toast.err((e as Error).message || '操作失败');
+    }
+  }
+
   private panelMaxWidth(): number {
     return this.wideScreen ? 720 : 540;
   }
 
   @Builder
   topHeader() {
-    Row() {
-      Column({ space: 2 }) {
-        Row({ space: 8 }) {
-          Text('工单台')
-            .fontSize(22)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
-          Row({ space: 5 }) {
-            Row()
-              .width(6)
-              .height(6)
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(this.syncing ? Tokens.accent : Tokens.ok)
-            Text(this.syncing ? '同步中' : (this.lastSyncAt > 0 ? deskRelTime(this.lastSyncAt) + '同步' : '已连接'))
-              .fontSize(Tokens.fsCaption)
-              .fontColor(Tokens.dim)
-          }
-          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.cardBg(this.hdsOn))
-          .border(Mat.cardBorder(this.hdsOn))
-        }
-        .alignItems(VerticalAlign.Center)
-      }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
+    Row({ space: 8 }) {
+      Text('工单')
+        .fontSize(22)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.fg)
 
-      Row({ space: 8 }) {
-        Stack() {
-          SymbolGlyph($r('sys.symbol.magnifyingglass'))
-            .fontSize(17)
-            .fontColor([this.searching ? Tokens.accent : Tokens.fg])
+      // Sleek App Filter Pill (tap to cycle All / BalaBala / Agent Mobile)
+      Row({ space: 4 }) {
+        Text(this.currentAppPillText())
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.appFilter === 'all' ? Tokens.fg : Tokens.accent)
+        SymbolGlyph($r('sys.symbol.chevron_down'))
+          .fontSize(10)
+          .fontColor([this.appFilter === 'all' ? Tokens.dim2 : Tokens.accent])
+      }
+      .padding({ left: 10, right: 8, top: 5, bottom: 5 })
+      .borderRadius(Tokens.rPill)
+      .backgroundColor(this.appFilter === 'all' ? Mat.cardBg(this.hdsOn) : Tokens.accentSoft)
+      .border(this.appFilter === 'all' ? Mat.cardBorder(this.hdsOn) : { width: 0, color: Color.Transparent })
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+      .onClick(() => {
+        this.cycleAppFilter();
+      })
+
+      // Live Worker Status Dot Pill
+      Row({ space: 5 }) {
+        Row()
+          .width(6)
+          .height(6)
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.workerDotColor())
+        Text(this.workerPillLabel())
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim)
+      }
+      .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+      .borderRadius(Tokens.rPill)
+      .backgroundColor(Mat.cardBg(this.hdsOn))
+      .border(Mat.cardBorder(this.hdsOn))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+      .onClick(() => {
+        this.openTabSheet('more');
+      })
+
+      Blank()
+
+      Stack() {
+        SymbolGlyph($r('sys.symbol.magnifyingglass'))
+          .fontSize(16)
+          .fontColor([this.searching ? Tokens.accent : Tokens.fg])
+      }
+      .width(34)
+      .height(34)
+      .borderRadius(Tokens.rPill)
+      .backgroundColor(this.searching ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
+      .border(Mat.cardBorder(this.hdsOn))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+      .onClick(() => {
+        Haptics.tap();
+        this.searching = !this.searching;
+        if (!this.searching) {
+          this.query = '';
         }
-        .width(38)
-        .height(38)
-        .borderRadius(Tokens.rPill)
-        .backgroundColor(this.searching ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
-        .border(Mat.cardBorder(this.hdsOn))
+      })
+
+      Stack() {
+        if (this.syncing) {
+          LoadingProgress()
+            .width(15)
+            .height(15)
+            .color(Tokens.accent)
+        } else {
+          SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+            .fontSize(16)
+            .fontColor([Tokens.fg])
+        }
+      }
+      .width(34)
+      .height(34)
+      .borderRadius(Tokens.rPill)
+      .backgroundColor(Mat.cardBg(this.hdsOn))
+      .border(Mat.cardBorder(this.hdsOn))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+      .onClick(() => {
+        Haptics.tap();
+        void this.doFullSync(true);
+      })
+
+      Stack() {
+        SymbolGlyph($r('sys.symbol.ellipsis_circle'))
+          .fontSize(17)
+          .fontColor([Tokens.fg])
+      }
+      .width(34)
+      .height(34)
+      .borderRadius(Tokens.rPill)
+      .backgroundColor(Mat.cardBg(this.hdsOn))
+      .border(Mat.cardBorder(this.hdsOn))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+      .onClick(() => {
+        this.openTabSheet('more');
+      })
+    }
+    .width('100%')
+    .constraintSize({ maxWidth: this.panelMaxWidth() + 32 })
+    .padding({ left: 16, right: 16, top: this.topInset + 8, bottom: 8 })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  ghSwipeActions(it: DeskGhIssue) {
+    Row({ space: 8 }) {
+      if (deskClassifyBucket(it) === 'todo') {
+        Column({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.wand_and_stars'))
+            .fontSize(16)
+            .fontColor(['#FFFFFF'])
+          Text('派 AGY')
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+        }
+        .width(66)
+        .height(74)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .borderRadius(Tokens.rRow)
+        .backgroundColor(Tokens.accent)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
         .onClick(() => {
-          Haptics.tap();
-          this.searching = !this.searching;
-          if (!this.searching) {
-            this.query = '';
-          }
+          void this.quickDispatchIssue(it);
         })
 
-        Stack() {
-          if (this.syncing) {
-            LoadingProgress()
-              .width(16)
-              .height(16)
-              .color(Tokens.accent)
-          } else {
-            SymbolGlyph($r('sys.symbol.arrow_clockwise'))
-              .fontSize(17)
-              .fontColor([Tokens.fg])
-          }
+        Column({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
+            .fontSize(16)
+            .fontColor(['#FFFFFF'])
+          Text('关闭')
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
         }
-        .width(38)
-        .height(38)
-        .borderRadius(Tokens.rPill)
-        .backgroundColor(Mat.cardBg(this.hdsOn))
-        .border(Mat.cardBorder(this.hdsOn))
+        .width(62)
+        .height(74)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .borderRadius(Tokens.rRow)
+        .backgroundColor(Tokens.err)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
         .onClick(() => {
-          Haptics.tap();
-          void this.doFullSync(true);
+          void this.quickCloseIssue(it);
+        })
+      } else if (deskClassifyBucket(it) === 'accept') {
+        Column({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
+            .fontSize(16)
+            .fontColor(['#FFFFFF'])
+          Text('一键验收')
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+        }
+        .width(72)
+        .height(74)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .borderRadius(Tokens.rRow)
+        .backgroundColor(Tokens.ok)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+        .onClick(() => {
+          void this.quickAcceptIssue(it);
+        })
+
+        Column({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
+            .fontSize(16)
+            .fontColor(['#FFFFFF'])
+          Text('关单')
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+        }
+        .width(60)
+        .height(74)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .borderRadius(Tokens.rRow)
+        .backgroundColor(Tokens.dim)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+        .onClick(() => {
+          void this.quickCloseIssue(it);
+        })
+      } else if (deskClassifyBucket(it) === 'running') {
+        Column({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
+            .fontSize(16)
+            .fontColor(['#FFFFFF'])
+          Text('远程中止')
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+        }
+        .width(72)
+        .height(74)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .borderRadius(Tokens.rRow)
+        .backgroundColor(Tokens.err)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+        .onClick(() => {
+          void this.quickCancelIssue(it);
         })
       }
     }
-    .width('100%')
-    .padding({ left: 16, right: 16, top: this.topInset + 8, bottom: 8 })
-    .alignItems(VerticalAlign.Center)
+    .padding({ left: 8 })
   }
 
   @Builder
@@ -420,7 +836,15 @@ export struct DeskTabPage {
               .padding({ left: 7, right: 7, top: 2, bottom: 2 })
           }
 
-          if (deskAgentBadge(it.agent_status) !== null) {
+          if (deskClassifyBucket(it) === 'accept' && it.release_version !== undefined && it.release_version !== '') {
+            Text(it.release_version + ' 待验')
+              .fontSize(10.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.doneInk)
+              .backgroundColor(Tokens.doneBg)
+              .borderRadius(Tokens.rPill)
+              .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+          } else if (deskAgentBadge(it.agent_status) !== null) {
             Text((deskAgentBadge(it.agent_status) as DeskBadgeStyle).text)
               .fontSize(10.5)
               .fontWeight(FontWeight.Medium)
@@ -569,178 +993,588 @@ export struct DeskTabPage {
     })
   }
 
-  build() {
-    Column() {
-      this.topHeader()
+  @Builder
+  tabSheetBuilder() {
+    Scroll() {
+      Column({ space: 14 }) {
+        if (this.sheetKind === 'create') {
+          Text('新建工单')
+            .fontSize(Tokens.fsBodyLg + 1)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+            .width('100%')
 
-      if (this.searching) {
-        Row({ space: 8 }) {
-          SymbolGlyph($r('sys.symbol.magnifyingglass'))
-            .fontSize(15)
-            .fontColor([Tokens.dim2])
-          TextInput({ placeholder: '搜标题、#编号、FB工单号…', text: this.query })
+          Row() {
+            Text('所属应用')
+              .fontSize(Tokens.fsFoot)
+              .fontColor(Tokens.dim)
+            Blank()
+            SlidingSegment({
+              options: NEW_APP_OPTIONS,
+              selected: this.newApp,
+              compact: true,
+              onSelect: (id: string) => {
+                this.newApp = id;
+              }
+            })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          Row() {
+            Text('类型')
+              .fontSize(Tokens.fsFoot)
+              .fontColor(Tokens.dim)
+            Blank()
+            SlidingSegment({
+              options: NEW_KIND_OPTIONS,
+              selected: this.newKind,
+              compact: true,
+              onSelect: (id: string) => {
+                this.newKind = id;
+              }
+            })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          Row() {
+            Text('优先级')
+              .fontSize(Tokens.fsFoot)
+              .fontColor(Tokens.dim)
+            Blank()
+            SlidingSegment({
+              options: NEW_PRIO_OPTIONS,
+              selected: this.newPrio,
+              compact: true,
+              onSelect: (id: string) => {
+                this.newPrio = id;
+              }
+            })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          TextInput({ placeholder: '一句话概括问题或需求（必填）', text: this.newTitle })
             .fontSize(Tokens.fsBody)
             .fontColor(Tokens.fg)
             .placeholderColor(Tokens.dim2)
-            .backgroundColor(Color.Transparent)
-            .layoutWeight(1)
-            .height(36)
-            .padding({ left: 0, right: 0 })
+            .backgroundColor(Tokens.surface2)
+            .borderRadius(Tokens.rInput)
+            .border({ width: 1, color: Tokens.line })
+            .height(44)
+            .padding({ left: 12, right: 12 })
+            .maxLength(80)
             .onChange((v: string) => {
-              this.query = v;
+              this.newTitle = v;
             })
-          if (this.query !== '') {
-            SymbolGlyph($r('sys.symbol.xmark'))
-              .fontSize(14)
-              .fontColor([Tokens.dim])
-              .padding(6)
+
+          TextArea({ placeholder: '详细描述复现步骤、现象或预期效果（选填）', text: this.newBody })
+            .fontSize(Tokens.fsBody)
+            .fontColor(Tokens.fg)
+            .placeholderColor(Tokens.dim2)
+            .backgroundColor(Tokens.surface2)
+            .borderRadius(Tokens.rInput)
+            .border({ width: 1, color: Tokens.line })
+            .height(92)
+            .padding(12)
+            .onChange((v: string) => {
+              this.newBody = v;
+            })
+
+          // Optional screenshot picker (max 3)
+          Row({ space: 8 }) {
+            ForEach(this.newImgs, (img: ImagePart, idx: number) => {
+              Row({ space: 5 }) {
+                SymbolGlyph($r('sys.symbol.picture'))
+                  .fontSize(13)
+                  .fontColor([Tokens.accent])
+                Text('图 ' + String(idx + 1))
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.fg)
+                SymbolGlyph($r('sys.symbol.xmark'))
+                  .fontSize(11)
+                  .fontColor([Tokens.dim])
+              }
+              .padding({ left: 10, right: 8, top: 7, bottom: 7 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accentSoft)
               .onClick(() => {
-                this.query = '';
+                Haptics.tap();
+                this.removeNewImg(idx);
+              })
+            }, (img: ImagePart, idx: number) => img.name + '_' + String(idx))
+
+            if (this.newImgs.length < 3) {
+              Row({ space: 5 }) {
+                SymbolGlyph($r('sys.symbol.plus'))
+                  .fontSize(13)
+                  .fontColor([Tokens.dim])
+                Text('添加截图 (' + String(this.newImgs.length) + '/3)')
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.dim)
+              }
+              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.surface2)
+              .border({ width: 1, color: Tokens.line })
+              .onClick(() => {
+                void this.pickNewTicketImages();
+              })
+            }
+          }
+          .width('100%')
+
+          Row() {
+            Text('创建后立即派给 AGY 自动修复')
+              .fontSize(Tokens.fsBody)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+            Blank()
+            Toggle({ type: ToggleType.Switch, isOn: this.newDispatch })
+              .selectedColor(Tokens.accent)
+              .onChange((on: boolean) => {
+                this.newDispatch = on;
               })
           }
-        }
-        .width('calc(100% - 32vp)')
-        .constraintSize({ maxWidth: this.panelMaxWidth() })
-        .padding({ left: 12, right: 8 })
-        .margin({ bottom: 8 })
-        .borderRadius(Tokens.rInput)
-        .backgroundColor(Mat.cardBg(this.hdsOn))
-        .border(Mat.cardBorder(this.hdsOn))
-      }
+          .width('100%')
+          .padding({ left: 14, right: 12, top: 10, bottom: 10 })
+          .borderRadius(Tokens.rInput)
+          .backgroundColor(Tokens.surface2)
 
-      // App Switcher Row
-      Row({ space: 8 }) {
-        ForEach(APP_FILTERS, (opt: AppTabOpt) => {
-          Row({ space: 5 }) {
-            Text(opt.label)
-              .fontSize(Tokens.fsFoot)
-              .fontWeight(this.appFilter === opt.id ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(this.appFilter === opt.id ? Tokens.accentInk : Tokens.fg)
-            Text(String(this.countOpenForApp(opt.id)))
-              .fontSize(11)
-              .fontColor(this.appFilter === opt.id ? Tokens.accentInk : Tokens.dim2)
-              .opacity(this.appFilter === opt.id ? 0.85 : 1)
+          Row({ space: 8 }) {
+            if (this.sheetBusy) {
+              LoadingProgress().width(16).height(16).color(Tokens.accentInk)
+            }
+            Text(this.sheetBusy ? '提交中…' : (this.newDispatch ? '创建并派给 AGY' : '创建工单'))
+              .fontSize(Tokens.fsBodyLg)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accentInk)
           }
-          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(this.appFilter === opt.id ? Tokens.accent : Mat.cardBg(this.hdsOn))
-          .border(this.appFilter === opt.id ? { width: 0, color: Color.Transparent } : Mat.cardBorder(this.hdsOn))
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .width('100%')
+          .height(46)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .borderRadius(Tokens.rInput)
+          .backgroundColor(Tokens.accent)
+          .opacity(this.sheetBusy ? 0.65 : 1)
           .onClick(() => {
-            Haptics.tap();
-            this.appFilter = opt.id;
+            void this.submitCreateTicket();
           })
-        }, (opt: AppTabOpt) => opt.id)
+        } else if (this.sheetKind === 'more') {
+          Text('工单台状态与选项')
+            .fontSize(Tokens.fsBodyLg + 1)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+            .width('100%')
+
+          // Live Worker Status Card
+          Column({ space: 6 }) {
+            Row() {
+              Text('本机 AGY Worker')
+                .fontSize(Tokens.fsBody)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+              Blank()
+              Text(this.worker !== null && this.worker.online ? '在线' : '离线')
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.worker !== null && this.worker.online ? Tokens.doneInk : Tokens.dim)
+                .backgroundColor(this.worker !== null && this.worker.online ? Tokens.doneBg : Tokens.surface)
+                .borderRadius(Tokens.rPill)
+                .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+            }
+            .width('100%')
+
+            Text(this.worker !== null && this.worker.online
+              ? '模型：' + (this.worker.model !== '' ? this.worker.model : '默认') +
+                ' · 活跃 ' + String(this.worker.active_jobs.length) + ' 单 · 上次心跳 ' + deskRelTime(this.worker.received_at)
+              : '电脑运行 agy_worker 后每 12 秒自动上报心跳')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.dim)
+              .width('100%')
+
+            Text('云端最近同步：' + (this.lastSyncAt > 0 ? deskFullTime(this.lastSyncAt) : '尚未同步'))
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.dim2)
+              .width('100%')
+          }
+          .width('100%')
+          .padding(14)
+          .borderRadius(Tokens.rInput)
+          .backgroundColor(Tokens.surface2)
+
+          Row() {
+            Text('按应用筛选')
+              .fontSize(Tokens.fsFoot)
+              .fontColor(Tokens.dim)
+            Blank()
+            SlidingSegment({
+              options: APP_FILTER_OPTIONS,
+              selected: this.appFilter,
+              compact: true,
+              onSelect: (id: string) => {
+                this.appFilter = id;
+              }
+            })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          Row() {
+            Text(this.wfTab === 'cf' ? '返回主流程（四阶段）' : '查看应用内原始工单')
+              .fontSize(Tokens.fsBodyLg)
+              .fontColor(Tokens.fg)
+            Blank()
+            Text(this.wfTab === 'cf'
+              ? ''
+              : (this.countUnlinkedCf() > 0 ? String(this.countUnlinkedCf()) + ' 条待转' : String(this.cfTickets.length) + ' 条'))
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.dim2)
+              .margin({ right: 6 })
+            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([Tokens.dim2])
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 13, bottom: 13 })
+          .borderRadius(Tokens.rInput)
+          .backgroundColor(Tokens.surface2)
+          .onClick(() => {
+            this.wfTab = this.wfTab === 'cf' ? 'todo' : 'cf';
+            this.closeTabSheet();
+          })
+
+          Row() {
+            Text('全部工单标为已读')
+              .fontSize(Tokens.fsBodyLg)
+              .fontColor(Tokens.accent)
+            Blank()
+            SymbolGlyph($r('sys.symbol.checkmark_circle_fill')).fontSize(16).fontColor([Tokens.accent])
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 13, bottom: 13 })
+          .borderRadius(Tokens.rInput)
+          .backgroundColor(Tokens.accentSoft)
+          .onClick(() => {
+            void this.doMarkAllRead();
+          })
+        }
       }
       .width('100%')
-      .constraintSize({ maxWidth: this.panelMaxWidth() + 32 })
-      .padding({ left: 16, right: 16, bottom: 8 })
+      .padding({ left: 20, right: 20, top: 8, bottom: Math.max(24, this.bottomInset + 18) })
+    }
+    .scrollBar(BarState.Off)
+  }
 
-      // 4 Workflow Segments
-      Row() {
-        SlidingSegment({
-          options: this.wfSegmentOptions(),
-          selected: this.wfTab,
-          compact: true,
-          onSelect: (id: string) => {
-            this.wfTab = id;
+  build() {
+    Stack({ alignContent: Alignment.BottomEnd }) {
+      Column() {
+        this.topHeader()
+
+        if (this.searching) {
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.magnifyingglass'))
+              .fontSize(15)
+              .fontColor([Tokens.dim2])
+            TextInput({ placeholder: '搜标题、#编号、FB工单号…', text: this.query })
+              .fontSize(Tokens.fsBody)
+              .fontColor(Tokens.fg)
+              .placeholderColor(Tokens.dim2)
+              .backgroundColor(Color.Transparent)
+              .layoutWeight(1)
+              .height(36)
+              .padding({ left: 0, right: 0 })
+              .onChange((v: string) => {
+                this.query = v;
+              })
+            if (this.query !== '') {
+              SymbolGlyph($r('sys.symbol.xmark'))
+                .fontSize(14)
+                .fontColor([Tokens.dim])
+                .padding(6)
+                .onClick(() => {
+                  this.query = '';
+                })
+            }
           }
+          .width('calc(100% - 32vp)')
+          .constraintSize({ maxWidth: this.panelMaxWidth() })
+          .padding({ left: 12, right: 8 })
+          .margin({ bottom: 8 })
+          .borderRadius(Tokens.rInput)
+          .backgroundColor(Mat.cardBg(this.hdsOn))
+          .border(Mat.cardBorder(this.hdsOn))
+        }
+
+        // Clean 4-Stage Workflow Segment (no cramped numbers)
+        if (this.wfTab !== 'cf') {
+          Row() {
+            SlidingSegment({
+              options: WF_STAGE_OPTIONS,
+              selected: this.wfTab,
+              compact: true,
+              onSelect: (id: string) => {
+                this.wfTab = id;
+              }
+            })
+          }
+          .width('100%')
+          .constraintSize({ maxWidth: this.panelMaxWidth() + 32 })
+          .padding({ left: 16, right: 16, bottom: 8 })
+        } else {
+          Row() {
+            Text('应用内原始工单 (' + String(this.cfTickets.length) + ')')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+            Blank()
+            Text('返回主流程')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accent)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accentSoft)
+              .onClick(() => {
+                Haptics.tap();
+                this.wfTab = 'todo';
+              })
+          }
+          .width('100%')
+          .constraintSize({ maxWidth: this.panelMaxWidth() + 32 })
+          .padding({ left: 16, right: 16, bottom: 8 })
+          .alignItems(VerticalAlign.Center)
+        }
+
+        // Live Worker Active Running Banner
+        if (this.activeWorkerJob() !== null) {
+          Row({ space: 10 }) {
+            Row()
+              .width(8)
+              .height(8)
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.askInk)
+            Column({ space: 2 }) {
+              Text('AGY 正在修 #' + String((this.activeWorkerJob() as DeskWorkerActiveJob).issue_number) +
+                ' · ' + deskCleanTitle((this.activeWorkerJob() as DeskWorkerActiveJob).title, (this.activeWorkerJob() as DeskWorkerActiveJob).app))
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text((this.activeWorkerJob() as DeskWorkerActiveJob).phase + ' · 已耗时 ' +
+                deskFormatDuration((this.activeWorkerJob() as DeskWorkerActiveJob).elapsed_sec))
+                .fontSize(Tokens.fsCaption)
+                .fontColor(Tokens.dim)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(13)
+              .fontColor([Tokens.askInk])
+          }
+          .width('calc(100% - 32vp)')
+          .constraintSize({ maxWidth: this.panelMaxWidth() })
+          .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+          .margin({ bottom: 8 })
+          .borderRadius(Tokens.rInput)
+          .backgroundColor(Tokens.askBg)
+          .border({ width: 0.8, color: Tokens.askInk })
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            const job: DeskWorkerActiveJob | null = this.activeWorkerJob();
+            if (job !== null) {
+              this.openIssueByNumber(job.issue_number, job.title);
+            }
+          })
+        }
+
+        // Subtle Acceptance Reminder Pill (when user has ready-to-verify builds while viewing another tab)
+        if (this.wfTab !== 'accept' && this.wfTab !== 'cf' && this.countBucket('accept') > 0) {
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
+              .fontSize(14)
+              .fontColor([Tokens.doneInk])
+            Text('有 ' + String(this.countBucket('accept')) + ' 条已修好待验收，点击去真机确认')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.doneInk)
+              .layoutWeight(1)
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(12)
+              .fontColor([Tokens.doneInk])
+          }
+          .width('calc(100% - 32vp)')
+          .constraintSize({ maxWidth: this.panelMaxWidth() })
+          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .margin({ bottom: 8 })
+          .borderRadius(Tokens.rInput)
+          .backgroundColor(Tokens.doneBg)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            Haptics.tap();
+            this.wfTab = 'accept';
+          })
+        }
+
+        // Pull-to-refresh list
+        Refresh({ refreshing: $$this.pullRefreshing }) {
+          List({ space: 9 }) {
+            if (this.errText !== '' && !this.loadedOnce) {
+              ListItem() {
+                Column({ space: 10 }) {
+                  Text(this.errText)
+                    .fontSize(Tokens.fsBody)
+                    .fontColor(Tokens.err)
+                  Text('重试')
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accentInk)
+                    .padding({ left: 18, right: 18, top: 8, bottom: 8 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accent)
+                    .onClick(() => {
+                      void this.doFullSync(false);
+                    })
+                }
+                .width('100%')
+                .padding({ top: 56, bottom: 56 })
+                .alignItems(HorizontalAlign.Center)
+              }
+            } else if (this.wfTab === 'cf') {
+              if (this.filteredCf().length === 0) {
+                ListItem() {
+                  Column({ space: 6 }) {
+                    SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
+                      .fontSize(30)
+                      .fontColor([Tokens.dim2])
+                    Text(this.query !== '' ? '没有匹配的应用内工单' : '暂无应用内工单')
+                      .fontSize(Tokens.fsBody)
+                      .fontColor(Tokens.dim)
+                  }
+                  .width('100%')
+                  .padding({ top: 64, bottom: 64 })
+                  .alignItems(HorizontalAlign.Center)
+                }
+              } else {
+                ForEach(this.filteredCf(), (t: DeskCfTicket) => {
+                  ListItem() {
+                    this.cfCard(t)
+                  }
+                }, (t: DeskCfTicket) => t.id + ':' + t.status + ':' + String(t.updated_at) + ':' + (t.unread === true ? '1' : '0'))
+              }
+            } else {
+              if (this.filteredIssues().length === 0) {
+                ListItem() {
+                  Column({ space: 6 }) {
+                    SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
+                      .fontSize(30)
+                      .fontColor([Tokens.ok])
+                    Text(this.query !== ''
+                      ? '没有匹配的工单'
+                      : (this.wfTab === 'todo'
+                        ? '当前没有待处理工单'
+                        : (this.wfTab === 'running'
+                          ? '当前没有正在修复中的工单'
+                          : (this.wfTab === 'accept' ? '暂无待验收工单' : '暂无已完结工单'))))
+                      .fontSize(Tokens.fsBody)
+                      .fontColor(Tokens.dim)
+                  }
+                  .width('100%')
+                  .padding({ top: 64, bottom: 64 })
+                  .alignItems(HorizontalAlign.Center)
+                }
+              } else {
+                ForEach(this.filteredIssues(), (it: DeskGhIssue) => {
+                  ListItem() {
+                    this.ghCard(it)
+                  }
+                  .swipeAction(deskClassifyBucket(it) !== 'done'
+                    ? {
+                        end: {
+                          builder: () => {
+                            this.ghSwipeActions(it);
+                          }
+                        },
+                        edgeEffect: SwipeEdgeEffect.Spring
+                      }
+                    : {
+                        edgeEffect: SwipeEdgeEffect.None
+                      })
+                }, (it: DeskGhIssue) => String(it.number) + ':' + it.state + ':' + it.agent_status + ':' +
+                  (it.release_version !== undefined ? it.release_version : '') + ':' + it.updated_at + ':' + (it.unread ? '1' : '0'))
+              }
+            }
+
+            ListItem() {
+              Row().height(this.bottomInset + 140)
+            }
+          }
+          .width('100%')
+          .height('100%')
+          .constraintSize({ maxWidth: this.panelMaxWidth() + 32 })
+          .padding({ left: 16, right: 16, top: 4 })
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .onRefreshing(() => {
+          void this.doFullSync(false);
         })
       }
       .width('100%')
-      .constraintSize({ maxWidth: this.panelMaxWidth() + 32 })
-      .padding({ left: 16, right: 16, bottom: 8 })
+      .height('100%')
+      .alignItems(HorizontalAlign.Center)
 
-      // Pull-to-refresh list
-      Refresh({ refreshing: $$this.pullRefreshing }) {
-        List({ space: 9 }) {
-          if (this.errText !== '' && !this.loadedOnce) {
-            ListItem() {
-              Column({ space: 10 }) {
-                Text(this.errText)
-                  .fontSize(Tokens.fsBody)
-                  .fontColor(Tokens.err)
-                Text('重试')
-                  .fontSize(Tokens.fsBody)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accentInk)
-                  .padding({ left: 18, right: 18, top: 8, bottom: 8 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accent)
-                  .onClick(() => {
-                    void this.doFullSync(false);
-                  })
-              }
-              .width('100%')
-              .padding({ top: 56, bottom: 56 })
-              .alignItems(HorizontalAlign.Center)
-            }
-          } else if (this.wfTab === 'cf') {
-            if (this.filteredCf().length === 0) {
-              ListItem() {
-                Column({ space: 6 }) {
-                  SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
-                    .fontSize(30)
-                    .fontColor([Tokens.dim2])
-                  Text(this.query !== '' ? '没有匹配的应用内工单' : '暂无应用内工单')
-                    .fontSize(Tokens.fsBody)
-                    .fontColor(Tokens.dim)
-                }
-                .width('100%')
-                .padding({ top: 64, bottom: 64 })
-                .alignItems(HorizontalAlign.Center)
-              }
-            } else {
-              ForEach(this.filteredCf(), (t: DeskCfTicket) => {
-                ListItem() {
-                  this.cfCard(t)
-                }
-              }, (t: DeskCfTicket) => t.id + ':' + t.status + ':' + String(t.updated_at) + ':' + (t.unread === true ? '1' : '0'))
-            }
-          } else {
-            if (this.filteredIssues().length === 0) {
-              ListItem() {
-                Column({ space: 6 }) {
-                  SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
-                    .fontSize(30)
-                    .fontColor([Tokens.ok])
-                  Text(this.query !== '' ? '没有匹配的工单' : (this.wfTab === 'todo' ? '太棒了，当前没有待处理工单' : '暂无该阶段工单'))
-                    .fontSize(Tokens.fsBody)
-                    .fontColor(Tokens.dim)
-                }
-                .width('100%')
-                .padding({ top: 64, bottom: 64 })
-                .alignItems(HorizontalAlign.Center)
-              }
-            } else {
-              ForEach(this.filteredIssues(), (it: DeskGhIssue) => {
-                ListItem() {
-                  this.ghCard(it)
-                }
-              }, (it: DeskGhIssue) => String(it.number) + ':' + it.state + ':' + it.agent_status + ':' + it.updated_at + ':' + (it.unread ? '1' : '0'))
-            }
-          }
-
-          ListItem() {
-            Row().height(this.bottomInset + 88)
-          }
+      // Floating + Create Ticket FAB (matches SessionOverlays flagship glass FAB)
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.hdsOn) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .borderRadius(Tokens.rXl)
+            .linearGradient({
+              angle: 168,
+              colors: [[this.themeDark ? '#38FFFFFF' : '#B8FFFFFF', 0.0], ['#00FFFFFF', 0.62]]
+            })
+            .hitTestBehavior(HitTestMode.None)
         }
-        .width('100%')
-        .height('100%')
-        .constraintSize({ maxWidth: this.panelMaxWidth() + 32 })
-        .padding({ left: 16, right: 16, top: 4 })
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
+        SymbolGlyph($r('sys.symbol.plus'))
+          .fontSize(24)
+          .fontWeight(FontWeight.Medium)
+          .fontColor([this.hdsOn ? (this.themeDark ? '#F8FAFC' : Tokens.fg) : Tokens.accentInk])
       }
-      .layoutWeight(1)
-      .width('100%')
-      .onRefreshing(() => {
-        void this.doFullSync(false);
+      .width(54)
+      .height(54)
+      .borderRadius(Tokens.rXl)
+      .backgroundColor(this.hdsOn
+        ? (Mat.isNativeSupported() ? Color.Transparent : (this.themeDark ? '#EB1C2333' : '#F5FFFFFF'))
+        : Tokens.accent)
+      .backdropBlur(this.hdsOn && !Mat.isNativeSupported() ? (this.themeDark ? 20 : 26) : 0)
+      .systemMaterial(Mat.fab(this.hdsOn))
+      .border({
+        width: this.hdsOn ? 1 : 0,
+        color: this.hdsOn ? (this.themeDark ? '#47FFFFFF' : '#D9FFFFFF') : Color.Transparent
+      })
+      .shadow(this.hdsOn
+        ? { radius: 22, color: this.themeDark ? '#66000000' : '#261C2C4D', offsetY: 8 }
+        : { radius: 10, color: Tokens.accentGlow, offsetY: 4 })
+      .margin({ right: 20, bottom: this.bottomInset + 92 })
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+      .accessibilityText('新建工单')
+      .onClick(() => {
+        this.openTabSheet('create');
       })
     }
     .width('100%')
     .height('100%')
     .backgroundColor(this.themeBg)
-    .alignItems(HorizontalAlign.Center)
+    .bindSheet($$this.sheetOpen, this.tabSheetBuilder(),
+      Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+        this.sheetOpen = false;
+      }))
   }
 }

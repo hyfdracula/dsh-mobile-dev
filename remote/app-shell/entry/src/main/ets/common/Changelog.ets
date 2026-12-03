@@ -41,6 +41,17 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.4.1',
+    date: '2026-12-03',
+    channel: 'dev',
+    summary: '旗舰重构原生开发者工单台：四阶段真机验收闭环、本机 AGY Worker 实时心跳与远程中止、左滑快办、0ms 预取秒开、视频预览与悬浮新建工单',
+    items: [
+      '真实四阶段工作流与一键验收闭环（DeskModels.ets + DeskTabPage.ets + DeskDetailPage.ets）：将工单阶段升级为「待处理 / 修单中 / 待验收 / 已完结」，AGY 自动发版后的工单稳稳停留在「待验收」不再直接消失；详情页置顶验收决策卡展示测试版本号与直达下载按钮，底部拇指栏支持一键「验收通过 · 回复关单」串联回复应用内用户与关闭 Issue',
+      '本机 AGY Worker 实时心跳与远程中止（DeskClient.ets + DeskTabPage.ets + DeskDetailPage.ets）：顶栏单行集成应用筛选胶囊与 Worker 在线/修单状态灯，修单期间顶部展示实时阶段与耗时横幅，详情页与列表左滑支持手机远程下发中止指令',
+      '极致精简阅读、0ms 预取、视频预览与悬浮新建（DeskTabPage.ets + DeskDetailPage.ets）：后台自动预取前 5 条活跃工单详情与首图实现秒开；自动剥离元数据样板头并将派单指令转为紧凑气泡；支持列表项左滑一键派单/验收/关闭；新增关联视频附件带鉴权下载与内置原生 Video 播放；右下角新增液态玻璃悬浮「+」按钮支持手机选图新建工单并自动派给 AGY',
+    ],
+  },
+  {
     version: 'v3.4.0',
     date: '2026-12-03',
     channel: 'release',

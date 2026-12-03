@@ -17,6 +17,8 @@ export interface DeskGhIssue {
   body_preview?: string;
   has_images?: boolean;
   has_logs?: boolean;
+  release_url?: string;
+  release_version?: string;
   labels: string[];
   app: string;
   apps: string[];
@@ -69,6 +71,27 @@ export interface DeskCfTicket {
   unread?: boolean;
 }
 
+export interface DeskWorkerActiveJob {
+  issue_number: number;
+  app: string;
+  title: string;
+  phase: string;
+  status: string;
+  elapsed_sec: number;
+  round: number;
+}
+
+export interface DeskWorkerStatus {
+  online: boolean;
+  received_at: number;
+  model: string;
+  timeout_minutes: number;
+  max_concurrency: number;
+  active_jobs: DeskWorkerActiveJob[];
+  queued_numbers: number[];
+  disk_mb?: number;
+}
+
 export interface DeskConfig {
   mode: string;
   desk_public_url: string;
@@ -92,6 +115,7 @@ export interface DeskSyncMeta {
 export interface DeskBootstrap {
   config: DeskConfig;
   sync: DeskSyncMeta;
+  worker?: DeskWorkerStatus;
   github_issues: DeskGhIssue[];
   cf_tickets: DeskCfTicket[];
 }
@@ -114,6 +138,13 @@ export interface DeskImageRef {
   apiPath: string;
 }
 
+export interface DeskVideoRef {
+  key: string;
+  name: string;
+  size: number;
+  apiPath: string;
+}
+
 export interface DeskLogFold {
   summary: string;
   content: string;
@@ -124,10 +155,33 @@ export interface DeskBodyParts {
   logs: DeskLogFold[];
 }
 
+export interface DeskMandateView {
+  round: number;
+  mode: string;
+  app: string;
+  note: string;
+}
+
+export interface DeskReleaseInfo {
+  url: string;
+  version: string;
+}
+
+export interface DeskCreateImgPayload {
+  name: string;
+  base64: string;
+}
+
 export interface DeskBadgeStyle {
   text: string;
   ink: string;
   bg: string;
+}
+
+interface MandateMetaJson {
+  round?: number;
+  mode?: string;
+  app?: string;
 }
 
 export const QUICK_DISPATCH_CHIPS: string[] = [
@@ -136,7 +190,7 @@ export const QUICK_DISPATCH_CHIPS: string[] = [
   '优先修复崩溃/黑屏问题',
   '只修核心问题，不要改无关 UI',
   '补上空值与边界保护',
-  '上一轮未完全解决，继续排查'
+  '上一轮未完全解决，请继续排查'
 ];
 
 export const QUICK_REPLY_CHIPS: string[] = [
@@ -146,11 +200,14 @@ export const QUICK_REPLY_CHIPS: string[] = [
 ];
 
 export function deskClassifyBucket(issue: DeskGhIssue): string {
-  if (issue.state === 'closed' || issue.agent_status === 'merged') {
+  if (issue.state === 'closed') {
     return 'done';
   }
-  if (issue.agent_status === 'queued' || issue.agent_status === 'running' || issue.agent_status === 'review') {
-    return 'agy';
+  if (issue.agent_status === 'queued' || issue.agent_status === 'running') {
+    return 'running';
+  }
+  if (issue.agent_status === 'review' || issue.agent_status === 'merged') {
+    return 'accept';
   }
   return 'todo';
 }
@@ -183,16 +240,12 @@ export function deskAgentBadge(status: string): DeskBadgeStyle | null {
     const s: DeskBadgeStyle = { text: 'AGY 修复中', ink: Tokens.askInk, bg: Tokens.askBg };
     return s;
   }
-  if (status === 'review') {
+  if (status === 'review' || status === 'merged') {
     const s: DeskBadgeStyle = { text: '待验收', ink: Tokens.doneInk, bg: Tokens.doneBg };
     return s;
   }
   if (status === 'blocked') {
     const s: DeskBadgeStyle = { text: 'AGY 遇阻', ink: Tokens.err, bg: Tokens.intrBg };
-    return s;
-  }
-  if (status === 'merged') {
-    const s: DeskBadgeStyle = { text: '已合入', ink: Tokens.bucket3, bg: Tokens.accentSoft };
     return s;
   }
   return null;
@@ -216,25 +269,35 @@ export function deskCfStatusBadge(status: string): DeskBadgeStyle {
 }
 
 export function deskAccentColor(issue: DeskGhIssue): string {
+  if (issue.state === 'closed') {
+    return '#00000000';
+  }
   if (issue.agent_status === 'running') {
     return Tokens.askInk;
   }
   if (issue.agent_status === 'queued' || issue.agent_status === 'ready') {
     return Tokens.accent;
   }
-  if (issue.agent_status === 'review') {
+  if (issue.agent_status === 'review' || issue.agent_status === 'merged') {
     return Tokens.ok;
   }
   if (issue.agent_status === 'blocked') {
     return Tokens.err;
   }
-  if (issue.agent_status === 'merged') {
-    return Tokens.bucket3;
-  }
-  if (issue.priority === 'high' && issue.state === 'open') {
+  if (issue.priority === 'high') {
     return Tokens.err;
   }
   return '#00000000';
+}
+
+export function deskFormatDuration(sec: number): string {
+  const s: number = Math.max(0, Math.floor(sec));
+  if (s < 60) {
+    return String(s) + 's';
+  }
+  const m: number = Math.floor(s / 60);
+  const rem: number = s % 60;
+  return rem > 0 ? String(m) + 'm' + String(rem) + 's' : String(m) + 'm';
 }
 
 export function deskRelTime(raw: string | number): string {
@@ -362,9 +425,63 @@ export function deskExtractImages(
   return out;
 }
 
+export function deskExtractVideos(linkedCf: DeskCfTicket[]): DeskVideoRef[] {
+  const out: DeskVideoRef[] = [];
+  const seen: Set<string> = new Set<string>();
+  for (let i = 0; i < linkedCf.length; i++) {
+    const cf: DeskCfTicket = linkedCf[i];
+    const files: DeskCfFile[] = cf.files !== undefined ? cf.files : [];
+    for (let j = 0; j < files.length; j++) {
+      const f: DeskCfFile = files[j];
+      const lower: string = f.name.toLowerCase();
+      const isVid: boolean = f.kind === 'video' ||
+        lower.endsWith('.mp4') || lower.endsWith('.webm') || lower.endsWith('.mov') || lower.endsWith('.m4v');
+      if (isVid) {
+        const apiPath: string = '/api/cf/file?id=' + encodeURIComponent(cf.id) +
+          '&name=' + encodeURIComponent(f.name) + '&inline=1';
+        if (!seen.has(apiPath)) {
+          seen.add(apiPath);
+          const item: DeskVideoRef = {
+            key: 'vid_' + String(out.length),
+            name: f.name,
+            size: f.size,
+            apiPath: apiPath
+          };
+          out.push(item);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+export function deskStripMetadataHeader(rawBody: string): string {
+  const lines: string[] = rawBody.replace(/<!--[\s\S]*?-->/g, '').split('\n');
+  const out: string[] = [];
+  let skipping: boolean = true;
+  for (let i = 0; i < lines.length; i++) {
+    const t: string = lines[i].trim();
+    if (skipping) {
+      if (t === '') {
+        continue;
+      }
+      if (/^-\s*\*\*(应用|来源|受影响|版本与环境|联系方式)/.test(t)) {
+        continue;
+      }
+      if (/^##\s*(用户描述|问题描述)$/.test(t)) {
+        skipping = false;
+        continue;
+      }
+      skipping = false;
+    }
+    out.push(lines[i]);
+  }
+  return out.join('\n').trim();
+}
+
 export function deskSplitBodyAndLogs(rawBody: string): DeskBodyParts {
   const logs: DeskLogFold[] = [];
-  let text: string = rawBody.replace(/<!--[\s\S]*?-->/g, '');
+  let text: string = deskStripMetadataHeader(rawBody);
   const detailsRe: RegExp = /<details[^>]*>\s*<summary[^>]*>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>/gi;
   text = text.replace(detailsRe, (_full: string, sum: string, inner: string): string => {
     const cleanInner: string = inner
@@ -378,11 +495,64 @@ export function deskSplitBodyAndLogs(rawBody: string): DeskBodyParts {
     logs.push(fold);
     return '';
   });
-  // Strip raw markdown image lines already shown in the native horizontal gallery strip
   text = text.replace(/!\[[^\]]*\]\([^)\s]+(?:\s+"[^"]*")?\)/g, '');
+  text = text.replace(/^##\s*截图附件\s*$/gm, '');
+  text = text.replace(/^##\s*脱敏运行诊断日志\s*$/gm, '');
   text = text.replace(/\n{3,}/g, '\n\n').trim();
   const res: DeskBodyParts = { cleanMd: text, logs: logs };
   return res;
+}
+
+export function deskParseMandateComment(body: string): DeskMandateView | null {
+  const m: RegExpExecArray | null = /<!--\s*agent-mandate:\s*(\{[\s\S]*?\})\s*-->/.exec(body);
+  if (m === null) {
+    return null;
+  }
+  let round: number = 1;
+  let mode: string = '修复并编译';
+  let app: string = '';
+  try {
+    const parsed: MandateMetaJson = JSON.parse(m[1]) as MandateMetaJson;
+    if (parsed.round !== undefined && parsed.round > 0) {
+      round = parsed.round;
+    }
+    if (parsed.mode === 'investigate') {
+      mode = '仅排查';
+    }
+    if (parsed.app !== undefined) {
+      app = parsed.app;
+    }
+  } catch (_e) {
+  }
+  const marker: string = '#### 开发者复现评价与具体要求';
+  const idx: number = body.indexOf(marker);
+  let note: string = idx >= 0 ? body.slice(idx + marker.length).trim() : '';
+  if (note === '' || note.startsWith('（开发者未附加额外说明')) {
+    note = '按工单原文、截图与日志排查修复';
+  }
+  const view: DeskMandateView = { round: round, mode: mode, app: app, note: note };
+  return view;
+}
+
+export function deskExtractReleaseInfo(texts: string[]): DeskReleaseInfo {
+  const re: RegExp = /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/releases\/tag\/(v\d+\.\d+\.\d+(?:-[A-Za-z0-9_.-]+)?)/g;
+  let lastUrl: string = '';
+  let lastVer: string = '';
+  for (let i = 0; i < texts.length; i++) {
+    const txt: string = texts[i];
+    if (txt === '') {
+      continue;
+    }
+    re.lastIndex = 0;
+    let m: RegExpExecArray | null = re.exec(txt);
+    while (m !== null) {
+      lastUrl = m[0];
+      lastVer = m[1];
+      m = re.exec(txt);
+    }
+  }
+  const out: DeskReleaseInfo = { url: lastUrl, version: lastVer };
+  return out;
 }
 
 export function deskIsUserReply(r: DeskCfReply): boolean {
