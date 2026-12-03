@@ -155,11 +155,25 @@ export interface DeskSystemHealth {
   worker: DeskHealthWorker;
 }
 
+export interface DeskQqOutboxItem {
+  id: string;
+  issue_number: number;
+  app: string;
+  group_id: string;
+  message: string;
+  status: string; // 'pending' | 'sent' | 'failed'
+  created_at: number;
+  sent_at: number;
+  sent_by: string;
+  error: string;
+}
+
 export interface DeskBootstrap {
   config: DeskConfig;
   sync: DeskSyncMeta;
   worker?: DeskWorkerStatus;
   health?: DeskSystemHealth;
+  qq_outbox?: DeskQqOutboxItem[];
   github_issues: DeskGhIssue[];
   cf_tickets: DeskCfTicket[];
 }
@@ -167,6 +181,8 @@ export interface DeskBootstrap {
 export interface DeskIssueDetailResp {
   issue: DeskGhIssue;
   linked_cf_tickets: DeskCfTicket[];
+  qq_announcement_draft?: string;
+  qq_announcements?: DeskQqOutboxItem[];
 }
 
 export interface DeskCfDispatchResp {
@@ -604,4 +620,27 @@ export function deskIsUserReply(r: DeskCfReply): boolean {
     ? r.from
     : (r.author !== undefined ? r.author : '');
   return raw.trim().toLowerCase() === 'user';
+}
+
+export function deskCleanLocalFileLinks(md: string): string {
+  return md
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/\[([^\]]+)\]\((?!https?:\/\/|\/api\/)[^)\s]+\)/g, '`$1`')
+    .trim();
+}
+
+export function deskFallbackQqDraft(it: DeskGhIssue, releaseVer: string, releaseUrl: string): string {
+  const appName: string = deskAppLabel(it.app);
+  const title: string = deskCleanTitle(it.title, it.app);
+  const verb: string = it.feedback_type === 'feature' ? '已优化' : (it.feedback_type === 'bug' ? '已修复' : '已处理');
+  const lines: string[] = [
+    releaseVer !== '' ? '【' + appName + ' ' + releaseVer + ' 测试版已更新】' : '【' + appName + ' 优化更新】',
+    verb + '：' + title,
+    '来源反馈：#' + String(it.number)
+  ];
+  if (releaseUrl !== '') {
+    lines.push('测试包下载：' + releaseUrl);
+  }
+  lines.push('欢迎群友更新体验，有问题直接在群里反馈！');
+  return lines.join('\n');
 }

@@ -1,7 +1,7 @@
 import { OpenLinkOptions } from '@kit.AbilityKit';
-import { HdsNavDestination, HdsNavigationTitleBarOptions } from '@kit.UIDesignKit';
+import { HdsNavDestination } from '@kit.UIDesignKit';
 import { AppCtx } from '../../common/AppCtx';
-import { PageHeader, buildTransparentHdsTitle } from '../../common/Chrome';
+import { PageHeader } from '../../common/Chrome';
 import { copyText } from '../../common/Clipboard';
 import { DeskClient } from '../../common/DeskClient';
 import { Haptics } from '../../common/Haptics';
@@ -25,6 +25,7 @@ import {
   DeskIssueDetailResp,
   DeskLogFold,
   DeskMandateView,
+  DeskQqOutboxItem,
   DeskReleaseInfo,
   DeskVideoRef,
   DeskWorkerActiveJob,
@@ -35,10 +36,12 @@ import {
   deskAppLabel,
   deskCfStatusBadge,
   deskClassifyBucket,
+  deskCleanLocalFileLinks,
   deskCleanTitle,
   deskExtractImages,
   deskExtractReleaseInfo,
   deskExtractVideos,
+  deskFallbackQqDraft,
   deskFormatDuration,
   deskFullTime,
   deskIsUserReply,
@@ -84,9 +87,16 @@ const CF_STATUS_OPTIONS: SegmentOption[] = [
  * - 底部情境感知拇指栏：待验收一键「验收通过 · 回复关单」、修单中一键「追评补充 / 远程中止」。
  */
 @Component
-export struct DeskDetailPage {
+export struct DeskDetailView {
   @Consume('stack') rootStack: NavPathStack;
-  param: DeskDetailParam = { kind: 'gh', issueNum: 0, cfId: '', title: '' };
+  @Prop @Watch('onDetailKeyChange') detailKey: string = '';
+  @Prop kind: string = 'gh';
+  @Prop issueNum: number = 0;
+  @Prop cfId: string = '';
+  @Prop initialTitle: string = '';
+  @Prop embedded: boolean = false;
+  @Prop listCollapsed: boolean = false;
+  onToggleList?: () => void = undefined;
 
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
@@ -94,6 +104,11 @@ export struct DeskDetailPage {
   @StorageLink('themeDark') themeDark: boolean = true;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('wideScreen') wideScreen: boolean = false;
+
+  @State private activeKind: string = 'gh';
+  @State private activeIssueNum: number = 0;
+  @State private activeCfId: string = '';
+  @State private activeTitle: string = '';
 
   @State private issue: DeskGhIssue | null = null;
   @State private linkedCf: DeskCfTicket[] = [];
@@ -112,15 +127,22 @@ export struct DeskDetailPage {
 
   @State private releaseUrl: string = '';
   @State private releaseVer: string = '';
+  @State private qqDraft: string = '';
+  @State private qqAnnouncements: DeskQqOutboxItem[] = [];
 
   // Single unified bottom sheet state
   @State private sheetOpen: boolean = false;
-  @State private sheetKind: string = ''; // 'accept' | 'dispatch' | 'reply' | 'comment' | 'more' | 'video'
+  @State private sheetKind: string = ''; // 'accept' | 'qq' | 'dispatch' | 'reply' | 'comment' | 'more' | 'video'
   @State private sheetBusy: boolean = false;
 
   // Acceptance form
   @State private acceptReplyText: string = '';
   @State private acceptCloseIssue: boolean = true;
+  @State private acceptQqOn: boolean = false;
+  @State private acceptQqText: string = '';
+
+  // Standalone QQ announce form
+  @State private qqEditText: string = '';
 
   // Dispatch form
   @State private dispMode: string = 'fix';
@@ -144,6 +166,34 @@ export struct DeskDetailPage {
   private loadSeq: number = 0;
 
   aboutToAppear(): void {
+    this.syncFromPropsAndLoad();
+  }
+
+  private onDetailKeyChange(): void {
+    this.syncFromPropsAndLoad();
+  }
+
+  private syncFromPropsAndLoad(): void {
+    this.activeKind = this.kind !== '' ? this.kind : 'gh';
+    this.activeIssueNum = this.issueNum;
+    this.activeCfId = this.cfId;
+    this.activeTitle = this.initialTitle;
+    this.issue = null;
+    this.linkedCf = [];
+    this.cfTicket = null;
+    this.bodyBlocks = [];
+    this.logFolds = [];
+    this.openLogs = [];
+    this.galleryRefs = [];
+    this.videoRefs = [];
+    this.releaseUrl = '';
+    this.releaseVer = '';
+    this.qqDraft = '';
+    this.qqAnnouncements = [];
+    this.errText = '';
+    this.loading = true;
+    this.sheetOpen = false;
+
     const cached: DeskBootstrap | null = DeskClient.loadCached();
     if (cached !== null) {
       this.worker = cached.worker !== undefined ? cached.worker : null;
@@ -155,14 +205,19 @@ export struct DeskDetailPage {
           this.repo = cached.config.github_repo;
         }
       }
-      if (this.param.kind === 'gh' && this.param.issueNum > 0) {
-        const memDetail: DeskIssueDetailResp | null = DeskClient.getCachedDetail(this.param.issueNum);
+      if (this.activeKind === 'gh' && this.activeIssueNum > 0) {
+        const memDetail: DeskIssueDetailResp | null = DeskClient.getCachedDetail(this.activeIssueNum);
         if (memDetail !== null) {
-          this.applyGhDetail(memDetail.issue, memDetail.linked_cf_tickets);
+          this.applyGhDetail(
+            memDetail.issue,
+            memDetail.linked_cf_tickets,
+            memDetail.qq_announcement_draft !== undefined ? memDetail.qq_announcement_draft : '',
+            memDetail.qq_announcements !== undefined ? memDetail.qq_announcements : []
+          );
           this.loading = false;
         } else {
           for (let i = 0; i < cached.github_issues.length; i++) {
-            if (cached.github_issues[i].number === this.param.issueNum) {
+            if (cached.github_issues[i].number === this.activeIssueNum) {
               this.issue = cached.github_issues[i];
               this.dispApp = this.issue.app !== '' ? this.issue.app : 'balabala';
               this.releaseUrl = this.issue.release_url !== undefined ? this.issue.release_url : '';
@@ -171,9 +226,9 @@ export struct DeskDetailPage {
             }
           }
         }
-      } else if (this.param.kind === 'cf' && this.param.cfId !== '') {
+      } else if (this.activeKind === 'cf' && this.activeCfId !== '') {
         for (let i = 0; i < cached.cf_tickets.length; i++) {
-          if (cached.cf_tickets[i].id === this.param.cfId) {
+          if (cached.cf_tickets[i].id === this.activeCfId) {
             this.cfTicket = cached.cf_tickets[i];
             this.dispApp = this.cfTicket.app !== '' ? this.cfTicket.app : 'balabala';
             this.rebuildCfMedia(this.cfTicket);
@@ -197,14 +252,19 @@ export struct DeskDetailPage {
       if (boot !== null && boot.worker !== undefined) {
         this.worker = boot.worker;
       }
-      if (this.param.kind === 'gh' && this.param.issueNum > 0) {
-        const res: DeskIssueDetailResp = await DeskClient.getIssueDetail(this.param.issueNum, forceRefresh);
+      if (this.activeKind === 'gh' && this.activeIssueNum > 0) {
+        const res: DeskIssueDetailResp = await DeskClient.getIssueDetail(this.activeIssueNum, forceRefresh);
         if (seq !== this.loadSeq) {
           return;
         }
-        this.applyGhDetail(res.issue, res.linked_cf_tickets);
-      } else if (this.param.kind === 'cf' && this.param.cfId !== '') {
-        const t: DeskCfTicket = await DeskClient.getCfTicket(this.param.cfId);
+        this.applyGhDetail(
+          res.issue,
+          res.linked_cf_tickets,
+          res.qq_announcement_draft !== undefined ? res.qq_announcement_draft : '',
+          res.qq_announcements !== undefined ? res.qq_announcements : []
+        );
+      } else if (this.activeKind === 'cf' && this.activeCfId !== '') {
+        const t: DeskCfTicket = await DeskClient.getCfTicket(this.activeCfId);
         if (seq !== this.loadSeq) {
           return;
         }
@@ -226,13 +286,19 @@ export struct DeskDetailPage {
     }
   }
 
-  private applyGhDetail(it: DeskGhIssue, linked: DeskCfTicket[]): void {
+  private applyGhDetail(
+    it: DeskGhIssue,
+    linked: DeskCfTicket[],
+    qqDraftArg: string = '',
+    qqAnnList: DeskQqOutboxItem[] = []
+  ): void {
     this.issue = it;
     this.linkedCf = linked;
     this.dispApp = it.app !== '' ? it.app : 'balabala';
     const rawBody: string = it.body !== '' ? it.body : (it.body_preview !== undefined ? it.body_preview : '');
     const parts: DeskBodyParts = deskSplitBodyAndLogs(rawBody);
-    this.bodyBlocks = parts.cleanMd !== '' ? parseMd(parts.cleanMd) : [];
+    const cleanedMd: string = deskCleanLocalFileLinks(parts.cleanMd);
+    this.bodyBlocks = cleanedMd !== '' ? parseMd(cleanedMd) : [];
     this.logFolds = parts.logs;
     this.galleryRefs = deskExtractImages(rawBody, linked, this.owner, this.repo);
     this.videoRefs = deskExtractVideos(linked);
@@ -246,6 +312,21 @@ export struct DeskDetailPage {
     const rel: DeskReleaseInfo = deskExtractReleaseInfo(texts);
     this.releaseUrl = it.release_url !== undefined && it.release_url !== '' ? it.release_url : rel.url;
     this.releaseVer = it.release_version !== undefined && it.release_version !== '' ? it.release_version : rel.version;
+    this.qqDraft = qqDraftArg !== '' ? qqDraftArg : deskFallbackQqDraft(it, this.releaseVer, this.releaseUrl);
+    if (qqAnnList.length > 0) {
+      this.qqAnnouncements = qqAnnList;
+    } else {
+      const boot: DeskBootstrap | null = DeskClient.loadCached();
+      const matched: DeskQqOutboxItem[] = [];
+      if (boot !== null && boot.qq_outbox !== undefined) {
+        for (let i = 0; i < boot.qq_outbox.length; i++) {
+          if (boot.qq_outbox[i].issue_number === it.number) {
+            matched.push(boot.qq_outbox[i]);
+          }
+        }
+      }
+      this.qqAnnouncements = matched;
+    }
   }
 
   private rebuildCfMedia(t: DeskCfTicket): void {
@@ -271,10 +352,23 @@ export struct DeskDetailPage {
   }
 
   private currentBucket(): string {
-    if (this.param.kind !== 'gh' || this.issue === null) {
+    if (this.activeKind !== 'gh' || this.issue === null) {
       return 'cf';
     }
     return deskClassifyBucket(this.issue);
+  }
+
+  private latestQqAnnouncement(): DeskQqOutboxItem | null {
+    if (this.qqAnnouncements.length === 0) {
+      return null;
+    }
+    let best: DeskQqOutboxItem = this.qqAnnouncements[0];
+    for (let i = 1; i < this.qqAnnouncements.length; i++) {
+      if (this.qqAnnouncements[i].created_at > best.created_at) {
+        best = this.qqAnnouncements[i];
+      }
+    }
+    return best;
   }
 
   private liveWorkerJobForIssue(): DeskWorkerActiveJob | null {
@@ -291,14 +385,14 @@ export struct DeskDetailPage {
   }
 
   private headerTitle(): string {
-    if (this.param.kind === 'gh') {
-      return '#' + String(this.param.issueNum);
+    if (this.activeKind === 'gh') {
+      return '#' + String(this.activeIssueNum);
     }
-    return this.param.cfId !== '' ? this.param.cfId : '工单详情';
+    return this.activeCfId !== '' ? this.activeCfId : '工单详情';
   }
 
   private headerSub(): string {
-    if (this.param.kind === 'gh' && this.issue !== null) {
+    if (this.activeKind === 'gh' && this.issue !== null) {
       const b: string = deskClassifyBucket(this.issue);
       if (b === 'done') {
         return '已完结';
@@ -309,7 +403,7 @@ export struct DeskDetailPage {
       const ag: DeskBadgeStyle | null = deskAgentBadge(this.issue.agent_status);
       return ag !== null ? ag.text : '待处理';
     }
-    if (this.param.kind === 'cf' && this.cfTicket !== null) {
+    if (this.activeKind === 'cf' && this.cfTicket !== null) {
       return deskCfStatusBadge(this.cfTicket.status).text;
     }
     return '';
@@ -332,7 +426,7 @@ export struct DeskDetailPage {
   }
 
   private primaryCfTicket(): DeskCfTicket | null {
-    if (this.param.kind === 'cf') {
+    if (this.activeKind === 'cf') {
       return this.cfTicket;
     }
     return this.linkedCf.length > 0 ? this.linkedCf[0] : null;
@@ -384,6 +478,14 @@ export struct DeskDetailPage {
         ? '问题已修复并发布 ' + verTxt + '，欢迎更新体验，如有其他问题随时反馈！'
         : '';
       this.acceptCloseIssue = true;
+      this.acceptQqOn = this.releaseVer !== '' || this.qqDraft !== '';
+      this.acceptQqText = this.qqDraft !== ''
+        ? this.qqDraft
+        : (this.issue !== null ? deskFallbackQqDraft(this.issue, this.releaseVer, this.releaseUrl) : '');
+    } else if (kind === 'qq') {
+      this.qqEditText = this.qqDraft !== ''
+        ? this.qqDraft
+        : (this.issue !== null ? deskFallbackQqDraft(this.issue, this.releaseVer, this.releaseUrl) : '');
     } else if (kind === 'dispatch') {
       this.dispMode = 'fix';
       this.dispNote = '';
@@ -413,18 +515,64 @@ export struct DeskDetailPage {
     }
     this.sheetBusy = true;
     try {
+      const qqMsg: string = this.acceptQqOn ? this.acceptQqText.trim() : '';
       const res: DeskIssueDetailResp = await DeskClient.acceptIssue(
         this.issue.number,
         this.linkedCf.length > 0 ? this.acceptReplyText.trim() : '',
         this.acceptCloseIssue,
-        'done'
+        'done',
+        this.acceptQqOn && qqMsg !== '',
+        qqMsg,
+        '1131519744'
       );
-      this.applyGhDetail(res.issue, res.linked_cf_tickets);
+      this.applyGhDetail(
+        res.issue,
+        res.linked_cf_tickets,
+        res.qq_announcement_draft !== undefined ? res.qq_announcement_draft : this.qqDraft,
+        res.qq_announcements !== undefined ? res.qq_announcements : this.qqAnnouncements
+      );
       this.closeSheet();
       Haptics.success();
-      Toast.ok('工单 #' + String(res.issue.number) + ' 已验收完结');
+      Toast.ok(this.acceptQqOn && qqMsg !== ''
+        ? '工单 #' + String(res.issue.number) + ' 已验收并提交 QQ 群播报'
+        : '工单 #' + String(res.issue.number) + ' 已验收完结');
     } catch (e) {
       Toast.err((e as Error).message || '验收提交失败');
+    } finally {
+      this.sheetBusy = false;
+    }
+  }
+
+  private async submitQqAnnounce(): Promise<void> {
+    if (this.issue === null || this.sheetBusy) {
+      return;
+    }
+    const msg: string = this.qqEditText.trim();
+    if (msg === '') {
+      Toast.err('播报内容不能为空');
+      return;
+    }
+    this.sheetBusy = true;
+    try {
+      const item: DeskQqOutboxItem = await DeskClient.announceToQq(
+        this.issue.number,
+        this.issue.app,
+        msg,
+        '1131519744'
+      );
+      const nextList: DeskQqOutboxItem[] = [item];
+      for (let i = 0; i < this.qqAnnouncements.length; i++) {
+        if (this.qqAnnouncements[i].id !== item.id) {
+          nextList.push(this.qqAnnouncements[i]);
+        }
+      }
+      this.qqAnnouncements = nextList;
+      this.qqDraft = msg;
+      this.closeSheet();
+      Haptics.success();
+      Toast.ok('已提交至 QQ 群播报队列');
+    } catch (e) {
+      Toast.err((e as Error).message || '提交群播报失败');
     } finally {
       this.sheetBusy = false;
     }
@@ -450,18 +598,18 @@ export struct DeskDetailPage {
     }
     this.sheetBusy = true;
     try {
-      if (this.param.kind === 'gh' && this.issue !== null) {
+      if (this.activeKind === 'gh' && this.issue !== null) {
         const res: DeskIssueDetailResp = await DeskClient.dispatchIssue(
           this.issue.number,
           this.dispNote.trim(),
           this.dispMode,
           this.dispApp
         );
-        this.applyGhDetail(res.issue, res.linked_cf_tickets);
+        this.applyGhDetail(res.issue, res.linked_cf_tickets, this.qqDraft, this.qqAnnouncements);
         this.closeSheet();
         Haptics.success();
         Toast.ok('已派单给 AGY (#' + String(res.issue.number) + ')');
-      } else if (this.param.kind === 'cf' && this.cfTicket !== null) {
+      } else if (this.activeKind === 'cf' && this.cfTicket !== null) {
         const res: DeskCfDispatchResp = await DeskClient.dispatchCfTicket(
           this.cfTicket.id,
           this.dispNote.trim(),
@@ -472,12 +620,10 @@ export struct DeskDetailPage {
         Haptics.success();
         Toast.ok('已建单并派给 AGY (#' + String(res.issue_number) + ')');
         if (res.issue_number > 0) {
-          this.param = {
-            kind: 'gh',
-            issueNum: res.issue_number,
-            cfId: '',
-            title: this.cfTicket.title
-          };
+          this.activeKind = 'gh';
+          this.activeIssueNum = res.issue_number;
+          this.activeCfId = '';
+          this.activeTitle = this.cfTicket.title;
           void this.loadDetail(false);
         }
       }
@@ -502,7 +648,7 @@ export struct DeskDetailPage {
     this.sheetBusy = true;
     try {
       const updated: DeskCfTicket = await DeskClient.replyCfTicket(cf.id, text, this.replyStatus);
-      if (this.param.kind === 'cf') {
+      if (this.activeKind === 'cf') {
         this.cfTicket = updated;
       } else {
         const nextLinked: DeskCfTicket[] = [];
@@ -671,13 +817,6 @@ export struct DeskDetailPage {
     .padding({ left: 16, right: 16 })
   }
 
-  private hdsTitle(): HdsNavigationTitleBarOptions {
-    const builder: CustomBuilder = (): void => {
-      this.headerStack();
-    };
-    return buildTransparentHdsTitle(builder);
-  }
-
   @Builder
   runningProgressCard() {
     if (this.currentBucket() === 'running') {
@@ -749,32 +888,56 @@ export struct DeskDetailPage {
         .width('100%')
         .alignItems(VerticalAlign.Center)
 
-        Text('真机装包实测通过后，点底部绿色按钮可一键回复用户并关闭工单；如未修干净点「追评返工」。')
+        Text('真机装包实测通过后，点底部绿色按钮可一键回复用户、播报简化版到 QQ 群并关单；如未修干净点「追评返工」。')
           .fontSize(Tokens.fsFoot)
           .fontColor(Tokens.fg)
           .lineHeight(20)
           .width('100%')
 
-        if (this.releaseUrl !== '') {
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+          if (this.releaseUrl !== '') {
+            Row({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.link'))
+                .fontSize(14)
+                .fontColor([Tokens.doneInk])
+              Text('下载 ' + (this.releaseVer !== '' ? this.releaseVer + ' ' : '') + '测试包')
+                .fontSize(Tokens.fsBody)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.doneInk)
+            }
+            .height(38)
+            .padding({ left: 14, right: 14 })
+            .margin({ right: 8, bottom: 6 })
+            .borderRadius(Tokens.rInput)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border({ width: 1, color: Tokens.doneInk })
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+            .onClick(() => {
+              void this.openExternalLink(this.releaseUrl);
+            })
+          }
+
           Row({ space: 6 }) {
-            SymbolGlyph($r('sys.symbol.link'))
-              .fontSize(14)
-              .fontColor([Tokens.doneInk])
-            Text('打开下载 ' + (this.releaseVer !== '' ? this.releaseVer + ' ' : '') + '测试包')
+            SymbolGlyph($r('sys.symbol.paperplane_fill'))
+              .fontSize(13)
+              .fontColor([Tokens.accent])
+            Text('播报到 QQ 群')
               .fontSize(Tokens.fsBody)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.doneInk)
+              .fontColor(Tokens.accent)
           }
           .height(38)
           .padding({ left: 14, right: 14 })
+          .margin({ bottom: 6 })
           .borderRadius(Tokens.rInput)
-          .backgroundColor(Mat.cardBg(this.hdsOn))
-          .border({ width: 1, color: Tokens.doneInk })
+          .backgroundColor(Tokens.accentSoft)
+          .border({ width: 0.8, color: Tokens.accent })
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
           .onClick(() => {
-            void this.openExternalLink(this.releaseUrl);
+            this.openSheet('qq');
           })
         }
+        .width('100%')
       }
       .width('100%')
       .padding(15)
@@ -1094,7 +1257,7 @@ export struct DeskDetailPage {
         .width('100%')
         .alignItems(VerticalAlign.Center)
 
-        MdBody({ blocks: parseMd(c.body.replace(/<!--[\s\S]*?-->/g, '').trim()) })
+        MdBody({ blocks: parseMd(deskCleanLocalFileLinks(c.body)) })
 
         if (deskExtractReleaseInfo([c.body]).url !== '') {
           Row({ space: 6 }) {
@@ -1134,7 +1297,7 @@ export struct DeskDetailPage {
           SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
             .fontSize(16)
             .fontColor(['#FFFFFF'])
-          Text('验收通过 · 回复关单')
+          Text('验收通过 · 关单播报')
             .fontSize(Tokens.fsBody)
             .fontWeight(FontWeight.Medium)
             .fontColor('#FFFFFF')
@@ -1213,15 +1376,55 @@ export struct DeskDetailPage {
         .onClick(() => {
           void this.triggerRemoteCancel();
         })
+      } else if (this.currentBucket() === 'done') {
+        // Done issue: Primary = QQ Group Announcement (simplified), Secondary = Reopen & Rework
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.paperplane_fill'))
+            .fontSize(15)
+            .fontColor([Tokens.accentInk])
+          Text('发群播报（精简版）')
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accentInk)
+        }
+        .layoutWeight(1.4)
+        .height(44)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .borderRadius(Tokens.rInput)
+        .backgroundColor(Tokens.accent)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+        .onClick(() => {
+          this.openSheet('qq');
+        })
+
+        Row({ space: 5 }) {
+          SymbolGlyph($r('sys.symbol.wand_and_stars'))
+            .fontSize(15)
+            .fontColor([Tokens.fg])
+          Text('重开追修')
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.fg)
+        }
+        .layoutWeight(1)
+        .height(44)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .borderRadius(Tokens.rInput)
+        .backgroundColor(Tokens.surface2)
+        .border({ width: 1, color: Tokens.line })
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+        .onClick(() => {
+          this.openSheet('dispatch');
+        })
       } else {
-        // Default: Todo / Done / CF -> Dispatch + Reply/Comment
+        // Default: Todo / CF -> Dispatch + Reply/Comment
         Row({ space: 6 }) {
           SymbolGlyph($r('sys.symbol.wand_and_stars'))
             .fontSize(16)
             .fontColor([Tokens.accentInk])
-          Text(this.currentBucket() === 'done'
-            ? '重开追评修'
-            : (this.hasBeenDispatched() ? '追评继续修' : '派给 AGY 修'))
+          Text(this.hasBeenDispatched() ? '追评继续修' : '派给 AGY 修')
             .fontSize(Tokens.fsBody)
             .fontWeight(FontWeight.Medium)
             .fontColor(Tokens.accentInk)
@@ -1299,8 +1502,13 @@ export struct DeskDetailPage {
       })
     }
     .width('100%')
-    .constraintSize({ maxWidth: this.panelMaxWidth() + 32 })
-    .padding({ left: 16, right: 16, top: 10, bottom: Math.max(12, this.bottomInset + 6) })
+    .constraintSize({ maxWidth: this.embedded ? 9999 : this.panelMaxWidth() + 32 })
+    .padding({
+      left: 16,
+      right: 16,
+      top: 10,
+      bottom: this.embedded ? Math.max(82, this.bottomInset + 76) : Math.max(12, this.bottomInset + 6)
+    })
     .backgroundColor(this.hdsOn ? Tokens.glassBar : Tokens.surface)
     .border({ width: { top: 0.5 }, color: Tokens.line })
   }
@@ -1342,6 +1550,43 @@ export struct DeskDetailPage {
           }
 
           Row() {
+            Text('同时播报简化更新到 QQ 群 (1131519744)')
+              .fontSize(Tokens.fsBody)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+              .layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: this.acceptQqOn })
+              .selectedColor(Tokens.accent)
+              .onChange((on: boolean) => {
+                this.acceptQqOn = on;
+              })
+          }
+          .width('100%')
+          .padding({ left: 14, right: 12, top: 10, bottom: 10 })
+          .borderRadius(Tokens.rInput)
+          .backgroundColor(Tokens.surface2)
+
+          if (this.acceptQqOn) {
+            Text('QQ 群播报文案（已自动精简，发送前可微调）：')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.dim)
+              .width('100%')
+
+            TextArea({ placeholder: '输入要发送到 QQ 群的精简更新说明', text: this.acceptQqText })
+              .fontSize(Tokens.fsBody)
+              .fontColor(Tokens.fg)
+              .placeholderColor(Tokens.dim2)
+              .backgroundColor(Tokens.surface2)
+              .borderRadius(Tokens.rInput)
+              .border({ width: 1, color: Tokens.line })
+              .height(126)
+              .padding(12)
+              .onChange((v: string) => {
+                this.acceptQqText = v;
+              })
+          }
+
+          Row() {
             Text('同时关闭 GitHub 工单并归档')
               .fontSize(Tokens.fsBody)
               .fontWeight(FontWeight.Medium)
@@ -1376,6 +1621,51 @@ export struct DeskDetailPage {
           .opacity(this.sheetBusy ? 0.65 : 1)
           .onClick(() => {
             void this.submitAccept();
+          })
+        } else if (this.sheetKind === 'qq') {
+          Text('播报简化更新到 QQ 群')
+            .fontSize(Tokens.fsBodyLg + 1)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+            .width('100%')
+
+          Text('目标群：1131519744（已自动去掉开发文件名、Token 与编译日志，发送前可微调）')
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim)
+            .width('100%')
+            .lineHeight(18)
+
+          TextArea({ placeholder: '输入要发到 QQ 粉丝群的更新说明', text: this.qqEditText })
+            .fontSize(Tokens.fsBody)
+            .fontColor(Tokens.fg)
+            .placeholderColor(Tokens.dim2)
+            .backgroundColor(Tokens.surface2)
+            .borderRadius(Tokens.rInput)
+            .border({ width: 1, color: Tokens.line })
+            .height(152)
+            .padding(12)
+            .onChange((v: string) => {
+              this.qqEditText = v;
+            })
+
+          Row({ space: 8 }) {
+            if (this.sheetBusy) {
+              LoadingProgress().width(16).height(16).color(Tokens.accentInk)
+            }
+            Text(this.sheetBusy ? '提交播报中…' : '确认发送到 QQ 群')
+              .fontSize(Tokens.fsBodyLg)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accentInk)
+          }
+          .width('100%')
+          .height(46)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .borderRadius(Tokens.rInput)
+          .backgroundColor(Tokens.accent)
+          .opacity(this.sheetBusy ? 0.65 : 1)
+          .onClick(() => {
+            void this.submitQqAnnounce();
           })
         } else if (this.sheetKind === 'video') {
           Text(this.playingVideoName !== '' ? this.playingVideoName : '视频预览')
@@ -1420,7 +1710,7 @@ export struct DeskDetailPage {
           .width('100%')
           .alignItems(VerticalAlign.Center)
 
-          if (this.param.kind === 'gh') {
+          if (this.activeKind === 'gh') {
             Row() {
               Text('目标应用')
                 .fontSize(Tokens.fsFoot)
@@ -1615,7 +1905,7 @@ export struct DeskDetailPage {
             .fontColor(Tokens.fg)
             .width('100%')
 
-          if (this.param.kind === 'gh' && this.issue !== null) {
+          if (this.activeKind === 'gh' && this.issue !== null) {
             Row() {
               Text('优先级')
                 .fontSize(Tokens.fsFoot)
@@ -1649,6 +1939,21 @@ export struct DeskDetailPage {
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
+
+            Row() {
+              Text('播报简化更新到 QQ 群 (1131519744)')
+                .fontSize(Tokens.fsBodyLg)
+                .fontColor(Tokens.accent)
+              Blank()
+              SymbolGlyph($r('sys.symbol.paperplane_fill')).fontSize(14).fontColor([Tokens.accent])
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 13, bottom: 13 })
+            .borderRadius(Tokens.rInput)
+            .backgroundColor(Tokens.accentSoft)
+            .onClick(() => {
+              this.openSheet('qq');
+            })
 
             if (this.linkedCf.length > 0) {
               Row() {
@@ -1713,7 +2018,7 @@ export struct DeskDetailPage {
             .onClick(() => {
               void this.toggleGhState();
             })
-          } else if (this.param.kind === 'cf' && this.cfTicket !== null) {
+          } else if (this.activeKind === 'cf' && this.cfTicket !== null) {
             Text('修改工单状态')
               .fontSize(Tokens.fsFoot)
               .fontColor(Tokens.dim)
@@ -1743,7 +2048,10 @@ export struct DeskDetailPage {
               .onClick(() => {
                 const targetNum: number = this.cfTicket!.linked_issue_numbers![0];
                 this.closeSheet();
-                this.param = { kind: 'gh', issueNum: targetNum, cfId: '', title: this.cfTicket!.title };
+                this.activeKind = 'gh';
+                this.activeIssueNum = targetNum;
+                this.activeCfId = '';
+                this.activeTitle = this.cfTicket!.title;
                 void this.loadDetail(false);
               })
             }
@@ -1756,23 +2064,95 @@ export struct DeskDetailPage {
     .scrollBar(BarState.Off)
   }
 
+  @Builder
+  embeddedHeader() {
+    Row({ space: 8 }) {
+      if (this.onToggleList !== undefined) {
+        Stack() {
+          SymbolGlyph(this.listCollapsed
+            ? $r('sys.symbol.chevron_right')
+            : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+            .fontSize(15)
+            .fontColor([Tokens.fg])
+        }
+        .width(34)
+        .height(34)
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Mat.cardBg(this.hdsOn))
+        .border(Mat.cardBorder(this.hdsOn))
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+        .onClick(() => {
+          Haptics.tap();
+          if (this.onToggleList !== undefined) {
+            this.onToggleList();
+          }
+        })
+      }
+
+      Text(this.headerTitle())
+        .fontSize(Tokens.fsBodyLg)
+        .fontFamily('monospace')
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.fg)
+
+      if (this.headerSub() !== '') {
+        Text(this.headerSub())
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.currentBucket() === 'done' || this.currentBucket() === 'accept' ? Tokens.doneInk : Tokens.dim)
+          .backgroundColor(this.currentBucket() === 'done' || this.currentBucket() === 'accept' ? Tokens.doneBg : Tokens.surface2)
+          .borderRadius(Tokens.rPill)
+          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+      }
+
+      Blank()
+
+      Stack() {
+        if (this.loading) {
+          LoadingProgress().width(15).height(15).color(Tokens.accent)
+        } else {
+          SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+            .fontSize(16)
+            .fontColor([Tokens.fg])
+        }
+      }
+      .width(34)
+      .height(34)
+      .borderRadius(Tokens.rPill)
+      .backgroundColor(Mat.cardBg(this.hdsOn))
+      .border(Mat.cardBorder(this.hdsOn))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+      .onClick(() => {
+        void this.loadDetail(true);
+      })
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: this.topInset + 8, bottom: 8 })
+    .border({ width: { bottom: 0.5 }, color: Tokens.line })
+    .alignItems(VerticalAlign.Center)
+  }
+
   build() {
-    HdsNavDestination() {
+    Column() {
+      if (this.embedded) {
+        this.embeddedHeader()
+      }
+
       Stack({ alignContent: Alignment.Bottom }) {
         Scroll() {
           Column({ space: 12 }) {
             // Hero Card
             Column({ space: 10 }) {
-              Text(this.param.kind === 'gh' && this.issue !== null
+              Text(this.activeKind === 'gh' && this.issue !== null
                 ? deskCleanTitle(this.issue.title, this.issue.app)
-                : (this.cfTicket !== null && this.cfTicket.title !== '' ? this.cfTicket.title : this.param.title))
+                : (this.cfTicket !== null && this.cfTicket.title !== '' ? this.cfTicket.title : this.activeTitle))
                 .fontSize(18)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(Tokens.fg)
                 .lineHeight(25)
                 .width('100%')
 
-              if (this.param.kind === 'gh' && this.issue !== null) {
+              if (this.activeKind === 'gh' && this.issue !== null) {
                 Flex({ wrap: FlexWrap.Wrap }) {
                   if (this.issue.app !== '') {
                     Text(deskAppLabel(this.issue.app))
@@ -1784,12 +2164,39 @@ export struct DeskDetailPage {
                       .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                       .margin({ right: 6, bottom: 6 })
                   }
-                  if (deskAgentBadge(this.issue.agent_status) !== null) {
+                  if (this.currentBucket() === 'done') {
+                    if (this.releaseVer !== '') {
+                      Text(this.releaseVer)
+                        .fontSize(11)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.doneInk)
+                        .backgroundColor(Tokens.doneBg)
+                        .borderRadius(Tokens.rPill)
+                        .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                        .margin({ right: 6, bottom: 6 })
+                    }
+                  } else if (deskAgentBadge(this.issue.agent_status) !== null) {
                     Text((deskAgentBadge(this.issue.agent_status) as DeskBadgeStyle).text)
                       .fontSize(11)
                       .fontWeight(FontWeight.Medium)
                       .fontColor((deskAgentBadge(this.issue.agent_status) as DeskBadgeStyle).ink)
                       .backgroundColor((deskAgentBadge(this.issue.agent_status) as DeskBadgeStyle).bg)
+                      .borderRadius(Tokens.rPill)
+                      .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                      .margin({ right: 6, bottom: 6 })
+                  }
+                  if (this.latestQqAnnouncement() !== null) {
+                    Text((this.latestQqAnnouncement() as DeskQqOutboxItem).status === 'sent'
+                      ? '已播报 QQ 群'
+                      : ((this.latestQqAnnouncement() as DeskQqOutboxItem).status === 'failed' ? '群播报失败' : '群播报排队中'))
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor((this.latestQqAnnouncement() as DeskQqOutboxItem).status === 'sent'
+                        ? Tokens.doneInk
+                        : ((this.latestQqAnnouncement() as DeskQqOutboxItem).status === 'failed' ? Tokens.err : Tokens.accent))
+                      .backgroundColor((this.latestQqAnnouncement() as DeskQqOutboxItem).status === 'sent'
+                        ? Tokens.doneBg
+                        : ((this.latestQqAnnouncement() as DeskQqOutboxItem).status === 'failed' ? Tokens.intrBg : Tokens.accentSoft))
                       .borderRadius(Tokens.rPill)
                       .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                       .margin({ right: 6, bottom: 6 })
@@ -1892,14 +2299,14 @@ export struct DeskDetailPage {
             this.logsSection()
 
             // Inline Linked In-App User Card
-            if (this.param.kind === 'gh' && this.linkedCf.length > 0) {
+            if (this.activeKind === 'gh' && this.linkedCf.length > 0) {
               this.cfRepliesCard(this.linkedCf[0], '关联应用内工单 · ' + this.linkedCf[0].id)
-            } else if (this.param.kind === 'cf' && this.cfTicket !== null) {
+            } else if (this.activeKind === 'cf' && this.cfTicket !== null) {
               this.cfRepliesCard(this.cfTicket, '与用户的对话')
             }
 
             // Timeline Comments (clean parsed mandates + AGY reports)
-            if (this.param.kind === 'gh' && this.issue !== null) {
+            if (this.activeKind === 'gh' && this.issue !== null) {
               Row() {
                 Text('处理动态与 AGY 报告 (' +
                   String(this.issue.comments !== undefined ? this.issue.comments.length : this.issue.comments_count) + ')')
@@ -1928,12 +2335,12 @@ export struct DeskDetailPage {
             }
           }
           .width('100%')
-          .constraintSize({ maxWidth: this.panelMaxWidth() + 32 })
+          .constraintSize({ maxWidth: this.embedded ? 860 : this.panelMaxWidth() + 32 })
           .padding({
             left: 16,
             right: 16,
-            top: this.topInset + 64,
-            bottom: this.bottomInset + 96
+            top: this.embedded ? 12 : this.topInset + 64,
+            bottom: this.embedded ? this.bottomInset + 160 : this.bottomInset + 96
           })
           .alignItems(HorizontalAlign.Center)
         }
@@ -1943,18 +2350,52 @@ export struct DeskDetailPage {
         .edgeEffect(EdgeEffect.Spring)
         .align(Alignment.Top)
 
+        if (!this.embedded) {
+          Column() {
+            this.headerStack()
+          }
+          .width('100%')
+          .position({ x: 0, y: 0 })
+        }
+
         // Context-aware Sticky Bottom Thumb Bar
         this.thumbBar()
       }
+      .layoutWeight(1)
       .width('100%')
-      .height('100%')
-      .backgroundColor(this.themeBg)
-      .bindSheet($$this.sheetOpen, this.activeSheetBuilder(),
-        Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
-          this.sheetOpen = false;
-        }))
     }
-    .titleBar(this.hdsTitle())
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.themeBg)
+    .bindSheet($$this.sheetOpen, this.activeSheetBuilder(),
+      Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+        this.sheetOpen = false;
+      }))
+  }
+}
+
+@Component
+export struct DeskDetailPage {
+  @Consume('stack') rootStack: NavPathStack;
+  param: DeskDetailParam = { kind: 'gh', issueNum: 0, cfId: '', title: '' };
+  @StorageLink('themeBg') themeBg: string = Tokens.bg;
+
+  private makeKey(): string {
+    return this.param.kind + ':' + (this.param.kind === 'gh' ? String(this.param.issueNum) : this.param.cfId);
+  }
+
+  build() {
+    HdsNavDestination() {
+      DeskDetailView({
+        detailKey: this.makeKey(),
+        kind: this.param.kind,
+        issueNum: this.param.issueNum,
+        cfId: this.param.cfId,
+        initialTitle: this.param.title,
+        embedded: false
+      })
+    }
+    .hideTitleBar(true)
     .hideBackButton(true)
     .backgroundColor(this.themeBg)
     .onBackPressed(() => {
@@ -1962,10 +2403,6 @@ export struct DeskDetailPage {
       if (openImg !== undefined && openImg !== '') {
         AppStorage.setOrCreate('bigImg', '');
         AppStorage.setOrCreate('bigImgGeoId', '');
-        return true;
-      }
-      if (this.sheetOpen) {
-        this.closeSheet();
         return true;
       }
       this.rootStack.pop();

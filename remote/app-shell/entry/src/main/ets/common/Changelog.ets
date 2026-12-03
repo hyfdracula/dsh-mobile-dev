@@ -41,6 +41,17 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.4.3',
+    date: '2026-12-03',
+    channel: 'dev',
+    summary: '统一双端工单台体验：阔折叠横屏真双栏对照、一键播报简化版更新至 QQ 群并补齐与 Web 端全功能对齐',
+    items: [
+      '阔折叠真双栏主从视图（DeskTabPage.ets + DeskDetailPage.ets）：当窗口宽度 >= 600vp（阔折叠横屏/展开态或平板）时自动切换为左侧列表 + 右侧实时详情的双栏布局，支持 0ms 点击秒切与一键收起/展开左侧列表，与 Web 端体验保持完全统一',
+      '一键播报简化版更新到 QQ 群（DeskModels.ets + DeskClient.ets + DeskDetailPage.ets）：在「验收通过」弹窗与已完结/待验收工单底部新增 QQ 群播报能力，自动将 AGY 技术报告提炼为去掉文件名与 Token 的群友易懂版本说明，确认微调后经云端队列发往粉丝群 1131519744',
+      '阅读细节对齐（DeskModels.ets + DeskDetailPage.ets）：修复已完结工单残留待验收标签问题，并将 AGY 报告中本地 file:/// 链接渲染为清晰行内代码',
+    ],
+  },
+  {
     version: 'v3.4.2',
     date: '2026-12-03',
     channel: 'dev',

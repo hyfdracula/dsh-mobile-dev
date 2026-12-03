@@ -387,6 +387,9 @@
     - **现象**：Antigravity 桌面直连会话任务早已完成（输入框显示发送箭头、已出最终回复），但最终回复下方仍永久挂着一条空的助手思考气泡（`思考过程 · 12 字 · 正在桌面端处理你的消息…`），即使多次退出重进聊天仍无法消除。
     - **根因与解法**：双端叠加缺陷——① 网关 `antigravity-backend.ts` 在手机发消息等待落盘期间人为在末尾合成了一条虚假助手气泡（`thinking: '正在桌面端处理你的消息…'`）将 `seq` 临时抬高 1 位（且 `phoneTurnBuffer` 仅在 `!running` 时才整体清空，运行中已落盘条目易滑出窗口再次复活）；② 客户端 `ChatHelpers.ets` `mergeMessageList()` 与 `ChatPage.ets` `load()`/`refreshSoft()`/`pollOnce()`/SSE 更新只做按 `seq` 覆盖与追加、从不截断超出服务端权威尾号的超尾残留，导致本地持有 >60 条缓存时即便重新拉取 `limit=60`，`seq = N+1` 的占位气泡仍被保留并反复写回 `ChatCache`，且 `pollOnce(?since=N)` 永远收到空数组。现彻底根治：① `antigravity-backend.ts` 移除虚假桌面占位助手气泡（`running=true` 且尾条为 user 时客户端原生 `TypingBubble` 已自动展示），`antigravity-backend.ts` 与 `openclaw-backend.ts` 对 `phoneTurnBuffer` 改为每次读取即时淘汰已匹配（剥离图片尾标比对）、已被更晚落盘回合超越或超时的条目；② `routes/backends.ts` 与 `routes/sessions.ts` 在所有 `/messages` 与 SSE `event: update` 中统一回传权威 `lastSeq`（精准区分 DSH 非连续 `seq` 与外部引擎连续 `seq`）；③ 客户端 `ChatHelpers.ets` 与 `ChatPage.ets` 新增 `trimMessagesAfterSeq()` 与 `stripStaleDesktopPlaceholders()`，在冷启读缓存、`load()`、`refreshSoft()`、`pollOnce()` 与 SSE 全链路按权威 `lastSeq` 裁剪超尾残留并清理非运行态占位气泡，已污染的本地会话首次进入即可原地自愈。
 
+31. **开发者工单台全链路自检灯板与零误报故障横幅（`v3.4.2`）**
+    - **约定**：云端工单台 `/api/bootstrap` 同步返回 `health: DeskSystemHealth`（由 NAS `feedback_cli.py doctor` / `pull` 心跳、云端 5 分钟同步状态与本机 AGY Worker 卡单检测联合计算）。客户端 `DeskModels.ets` 与 `DeskTabPage.ets` 仅在 `health.overall === 'error'` 时在列表顶部亮起红色故障横幅（电脑正常关机导致 Worker 离线绝不报红），点击直达「更多」底部面板内的绿色/红色全链路自检灯板，展示各通道细项、具体报错与 NAS/云端最近上报时间。
+
 ---
 
 ## 6. 日常开发、模拟器真机验收与发版 SOP

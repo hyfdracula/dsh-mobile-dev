@@ -6,6 +6,7 @@ import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { DeskDetailParam } from '../../common/Types';
+import { DeskDetailView } from './DeskDetailPage';
 import {
   DeskBadgeStyle,
   DeskBootstrap,
@@ -74,6 +75,7 @@ export struct DeskTabPage {
   @StorageLink('themeDark') themeDark: boolean = true;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('wideScreen') wideScreen: boolean = false;
+  @StorageLink('winWidthVp') winWidthVp: number = 360;
   @StorageLink('deskDirty') @Watch('onDeskDirty') deskDirty: number = 0;
   @StorageLink('fgProbe') @Watch('onFgProbe') fgProbe: number = 0;
   @StorageLink('shellTab') @Watch('onShellTab') shellTab: number = 0;
@@ -105,6 +107,13 @@ export struct DeskTabPage {
   @State private newBody: string = '';
   @State private newDispatch: boolean = true;
   @State private newImgs: ImagePart[] = [];
+
+  // Wide-foldable Master-Detail split selection state
+  @State private selKind: string = '';
+  @State private selIssueNum: number = 0;
+  @State private selCfId: string = '';
+  @State private selTitle: string = '';
+  @State private listCollapsed: boolean = false;
 
   private bootDone: boolean = false;
   private pollTimer: number = -1;
@@ -482,23 +491,60 @@ export struct DeskTabPage {
     return out;
   }
 
+  private isSplitLayout(): boolean {
+    return this.winWidthVp >= 600;
+  }
+
+  private selectedKey(): string {
+    if (this.selKind === 'gh' && this.selIssueNum > 0) {
+      return 'gh:' + String(this.selIssueNum);
+    }
+    if (this.selKind === 'cf' && this.selCfId !== '') {
+      return 'cf:' + this.selCfId;
+    }
+    return '';
+  }
+
+  private isGhSelected(num: number): boolean {
+    return this.isSplitLayout() && this.selKind === 'gh' && this.selIssueNum === num;
+  }
+
+  private isCfSelected(id: string): boolean {
+    return this.isSplitLayout() && this.selKind === 'cf' && this.selCfId === id;
+  }
+
   private openGhIssue(it: DeskGhIssue): void {
     Haptics.tap();
     if (it.unread) {
       it.unread = false;
       DeskClient.mergeIssueIntoCache(it);
     }
+    const cleanT: string = deskCleanTitle(it.title, it.app);
+    if (this.isSplitLayout()) {
+      this.selKind = 'gh';
+      this.selIssueNum = it.number;
+      this.selCfId = '';
+      this.selTitle = cleanT;
+      return;
+    }
     const p: DeskDetailParam = {
       kind: 'gh',
       issueNum: it.number,
       cfId: '',
-      title: deskCleanTitle(it.title, it.app)
+      title: cleanT
     };
     this.rootStack.pushPathByName('desk_detail', p);
   }
 
   private openIssueByNumber(num: number, fallbackTitle: string): void {
     Haptics.tap();
+    if (this.isSplitLayout()) {
+      this.selKind = 'gh';
+      this.selIssueNum = num;
+      this.selCfId = '';
+      this.selTitle = fallbackTitle;
+      return;
+    }
     const p: DeskDetailParam = {
       kind: 'gh',
       issueNum: num,
@@ -514,11 +560,19 @@ export struct DeskTabPage {
       t.unread = false;
       DeskClient.mergeCfIntoCache(t);
     }
+    const titleT: string = t.title !== '' ? t.title : t.id;
+    if (this.isSplitLayout()) {
+      this.selKind = 'cf';
+      this.selIssueNum = 0;
+      this.selCfId = t.id;
+      this.selTitle = titleT;
+      return;
+    }
     const p: DeskDetailParam = {
       kind: 'cf',
       issueNum: 0,
       cfId: t.id,
-      title: t.title !== '' ? t.title : t.id
+      title: titleT
     };
     this.rootStack.pushPathByName('desk_detail', p);
   }
@@ -1019,8 +1073,8 @@ export struct DeskTabPage {
     }
     .width('100%')
     .padding({ left: 6, right: 14, top: 13, bottom: 13 })
-    .backgroundColor(Mat.cardBg(this.hdsOn))
-    .border(Mat.cardBorder(this.hdsOn))
+    .backgroundColor(this.isGhSelected(it.number) ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
+    .border(this.isGhSelected(it.number) ? { width: 1.2, color: Tokens.accent } : Mat.cardBorder(this.hdsOn))
     .shadow(Mat.rowShadow(this.hdsOn))
     .borderRadius(Tokens.rRow)
     .clip(true)
@@ -1484,7 +1538,8 @@ export struct DeskTabPage {
     .scrollBar(BarState.Off)
   }
 
-  build() {
+  @Builder
+  listPaneContent() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column() {
         this.topHeader()
@@ -1826,6 +1881,72 @@ export struct DeskTabPage {
       .onClick(() => {
         this.openTabSheet('create');
       })
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.themeBg)
+  }
+
+  build() {
+    Column() {
+      if (this.isSplitLayout()) {
+        Row() {
+          if (!this.listCollapsed) {
+            Column() {
+              this.listPaneContent()
+            }
+            .width('38%')
+            .constraintSize({ minWidth: 276, maxWidth: 360 })
+            .height('100%')
+            .border({ width: { right: 0.5 }, color: Tokens.line })
+          }
+
+          Column() {
+            if (this.selectedKey() !== '') {
+              DeskDetailView({
+                detailKey: this.selectedKey(),
+                kind: this.selKind,
+                issueNum: this.selIssueNum,
+                cfId: this.selCfId,
+                initialTitle: this.selTitle,
+                embedded: true,
+                listCollapsed: this.listCollapsed,
+                onToggleList: () => {
+                  this.listCollapsed = !this.listCollapsed;
+                }
+              })
+            } else {
+              Column({ space: 10 }) {
+                SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
+                  .fontSize(34)
+                  .fontColor([Tokens.accent])
+                Text('选择一条工单开始处理')
+                  .fontSize(Tokens.fsBodyLg + 1)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.fg)
+                Text('支持一键派给本机 AGY 自动修单、真机验收关单与一键播报简化版更新至 QQ 群')
+                  .fontSize(Tokens.fsFoot)
+                  .fontColor(Tokens.dim)
+                  .textAlign(TextAlign.Center)
+                  .constraintSize({ maxWidth: 320 })
+                  .lineHeight(20)
+              }
+              .width('100%')
+              .height('100%')
+              .justifyContent(FlexAlign.Center)
+              .alignItems(HorizontalAlign.Center)
+              .padding(24)
+            }
+          }
+          .layoutWeight(1)
+          .height('100%')
+          .backgroundColor(this.themeBg)
+        }
+        .width('100%')
+        .height('100%')
+      } else {
+        this.listPaneContent()
+      }
     }
     .width('100%')
     .height('100%')

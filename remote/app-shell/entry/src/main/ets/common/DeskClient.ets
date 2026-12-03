@@ -12,6 +12,7 @@ import {
   DeskGhIssue,
   DeskImageRef,
   DeskIssueDetailResp,
+  DeskQqOutboxItem,
   deskClassifyBucket,
   deskExtractImages
 } from '../view/desk/DeskModels';
@@ -38,6 +39,14 @@ interface DeskIssueWrap {
   ok?: boolean;
   issue?: DeskGhIssue;
   linked_cf_tickets?: DeskCfTicket[];
+  qq_announcement_draft?: string;
+  qq_announcements?: DeskQqOutboxItem[];
+  qq_outbox_item?: DeskQqOutboxItem | null;
+}
+
+interface DeskQqAnnounceWrap {
+  ok?: boolean;
+  item?: DeskQqOutboxItem;
 }
 
 interface DeskCfWrap {
@@ -59,6 +68,16 @@ interface AcceptPayload {
   reply_text: string;
   close_issue: boolean;
   cf_status: string;
+  qq_announce?: boolean;
+  qq_message?: string;
+  qq_group_id?: string;
+}
+
+interface QqAnnouncePayload {
+  issue_number: number;
+  app: string;
+  group_id: string;
+  message: string;
 }
 
 interface CancelWorkerPayload {
@@ -439,7 +458,12 @@ export class DeskClient {
     for (let i = 0; i < linked.length; i++) {
       DeskClient.mergeCfIntoCache(linked[i]);
     }
-    const resp: DeskIssueDetailResp = { issue: parsed.issue, linked_cf_tickets: linked };
+    const resp: DeskIssueDetailResp = {
+      issue: parsed.issue,
+      linked_cf_tickets: linked,
+      qq_announcement_draft: parsed.qq_announcement_draft !== undefined ? parsed.qq_announcement_draft : '',
+      qq_announcements: parsed.qq_announcements !== undefined ? parsed.qq_announcements : []
+    };
     DeskClient.putCachedDetail(num, resp);
     return resp;
   }
@@ -541,7 +565,12 @@ export class DeskClient {
     }
     DeskClient.mergeIssueIntoCache(parsed.issue);
     const linked: DeskCfTicket[] = parsed.linked_cf_tickets !== undefined ? parsed.linked_cf_tickets : [];
-    const resp: DeskIssueDetailResp = { issue: parsed.issue, linked_cf_tickets: linked };
+    const resp: DeskIssueDetailResp = {
+      issue: parsed.issue,
+      linked_cf_tickets: linked,
+      qq_announcement_draft: parsed.qq_announcement_draft !== undefined ? parsed.qq_announcement_draft : '',
+      qq_announcements: parsed.qq_announcements !== undefined ? parsed.qq_announcements : []
+    };
     DeskClient.putCachedDetail(num, resp);
     return resp;
   }
@@ -550,12 +579,18 @@ export class DeskClient {
     num: number,
     replyText: string,
     closeIssue: boolean,
-    cfStatus: string = 'done'
+    cfStatus: string = 'done',
+    qqAnnounce: boolean = false,
+    qqMessage: string = '',
+    qqGroupId: string = '1131519744'
   ): Promise<DeskIssueDetailResp> {
     const payload: AcceptPayload = {
       reply_text: replyText,
       close_issue: closeIssue,
-      cf_status: cfStatus
+      cf_status: cfStatus,
+      qq_announce: qqAnnounce,
+      qq_message: qqMessage,
+      qq_group_id: qqGroupId
     };
     const text: string = await DeskClient.authRequest(
       http.RequestMethod.POST,
@@ -571,9 +606,73 @@ export class DeskClient {
     for (let i = 0; i < linked.length; i++) {
       DeskClient.mergeCfIntoCache(linked[i]);
     }
-    const resp: DeskIssueDetailResp = { issue: parsed.issue, linked_cf_tickets: linked };
+    const qqList: DeskQqOutboxItem[] = [];
+    if (parsed.qq_outbox_item !== undefined && parsed.qq_outbox_item !== null) {
+      qqList.push(parsed.qq_outbox_item);
+      DeskClient.mergeQqOutboxItem(parsed.qq_outbox_item);
+    }
+    const prev: DeskIssueDetailResp | null = DeskClient.getCachedDetail(num);
+    const resp: DeskIssueDetailResp = {
+      issue: parsed.issue,
+      linked_cf_tickets: linked,
+      qq_announcement_draft: qqMessage !== '' ? qqMessage : (prev !== null && prev.qq_announcement_draft !== undefined ? prev.qq_announcement_draft : ''),
+      qq_announcements: qqList.length > 0 ? qqList : (prev !== null && prev.qq_announcements !== undefined ? prev.qq_announcements : [])
+    };
     DeskClient.putCachedDetail(num, resp);
     return resp;
+  }
+
+  private static mergeQqOutboxItem(item: DeskQqOutboxItem): void {
+    const cur: DeskBootstrap | null = DeskClient.loadCached();
+    if (cur === null) {
+      return;
+    }
+    const next: DeskQqOutboxItem[] = [item];
+    const old: DeskQqOutboxItem[] = cur.qq_outbox !== undefined ? cur.qq_outbox : [];
+    for (let i = 0; i < old.length && next.length < 20; i++) {
+      if (old[i].id !== item.id) {
+        next.push(old[i]);
+      }
+    }
+    cur.qq_outbox = next;
+    DeskClient.saveCached(cur);
+  }
+
+  static async announceToQq(
+    issueNumber: number,
+    app: string,
+    message: string,
+    groupId: string = '1131519744'
+  ): Promise<DeskQqOutboxItem> {
+    const payload: QqAnnouncePayload = {
+      issue_number: issueNumber,
+      app: app,
+      group_id: groupId,
+      message: message
+    };
+    const text: string = await DeskClient.authRequest(
+      http.RequestMethod.POST,
+      '/api/qq/announce',
+      JSON.stringify(payload)
+    );
+    const parsed: DeskQqAnnounceWrap = JSON.parse(text) as DeskQqAnnounceWrap;
+    if (parsed.item === undefined) {
+      throw new Error('提交 QQ 群播报失败');
+    }
+    DeskClient.mergeQqOutboxItem(parsed.item);
+    const prev: DeskIssueDetailResp | null = DeskClient.getCachedDetail(issueNumber);
+    if (prev !== null) {
+      const nextList: DeskQqOutboxItem[] = [parsed.item];
+      const oldList: DeskQqOutboxItem[] = prev.qq_announcements !== undefined ? prev.qq_announcements : [];
+      for (let i = 0; i < oldList.length; i++) {
+        if (oldList[i].id !== parsed.item.id) {
+          nextList.push(oldList[i]);
+        }
+      }
+      prev.qq_announcements = nextList;
+      DeskClient.putCachedDetail(issueNumber, prev);
+    }
+    return parsed.item;
   }
 
   static async cancelWorkerIssue(num: number): Promise<void> {
@@ -628,7 +727,12 @@ export class DeskClient {
     }
     DeskClient.mergeIssueIntoCache(parsed.issue);
     const linked: DeskCfTicket[] = parsed.linked_cf_tickets !== undefined ? parsed.linked_cf_tickets : [];
-    const resp: DeskIssueDetailResp = { issue: parsed.issue, linked_cf_tickets: linked };
+    const resp: DeskIssueDetailResp = {
+      issue: parsed.issue,
+      linked_cf_tickets: linked,
+      qq_announcement_draft: parsed.qq_announcement_draft !== undefined ? parsed.qq_announcement_draft : '',
+      qq_announcements: parsed.qq_announcements !== undefined ? parsed.qq_announcements : []
+    };
     DeskClient.putCachedDetail(num, resp);
     return resp;
   }
