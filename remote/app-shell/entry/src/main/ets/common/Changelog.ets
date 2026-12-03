@@ -41,6 +41,16 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.4.2',
+    date: '2026-12-03',
+    channel: 'dev',
+    summary: '开发者工单台新增全链路健康自检灯板与顶部异常横幅，实时感知 NAS 采集、云端同步与本机 Worker 链路状态',
+    items: [
+      '全链路故障横幅（DeskModels.ets + DeskTabPage.ets）：仅当 NAS 采集掉线/超时、云端同步异常或本机 AGY Worker 出现卡单时在工单列表顶部亮起醒目红色异常条，电脑正常关机零误报打扰，点击直达自检灯板',
+      '全链路自检灯板（DeskTabPage.ets）：在工单台「更多」底部面板内新增绿色/红色自检状态灯板，直观展示 NapCat QQ、轻启商店、GitHub、应用内 API 与云端同步各通道状态、详细报错及最近上报时间',
+    ],
+  },
+  {
     version: 'v3.4.1',
     date: '2026-12-03',
     channel: 'dev',

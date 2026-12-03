@@ -112,10 +112,54 @@ export interface DeskSyncMeta {
   cf_error: string;
 }
 
+export interface DeskHealthCheck {
+  id: string;
+  label: string;
+  ok: boolean;
+  detail: string;
+  optional?: boolean;
+}
+
+export interface DeskCollectorHealth {
+  configured: boolean;
+  online: boolean;
+  ok: boolean;
+  received_at: number;
+  stale_minutes: number;
+  checks: DeskHealthCheck[];
+  summary: string;
+}
+
+export interface DeskCloudSyncHealth {
+  ok: boolean;
+  last_sync_at: number;
+  stale_minutes: number;
+  github_ok: boolean | null;
+  github_error: string;
+  cf_ok: boolean | null;
+  cf_error: string;
+}
+
+export interface DeskHealthWorker {
+  online: boolean;
+  received_at: number;
+  active_count: number;
+  stuck_issues: number[];
+}
+
+export interface DeskSystemHealth {
+  overall: string; // 'ok' | 'warn' | 'error'
+  headline: string;
+  collector: DeskCollectorHealth;
+  cloud_sync: DeskCloudSyncHealth;
+  worker: DeskHealthWorker;
+}
+
 export interface DeskBootstrap {
   config: DeskConfig;
   sync: DeskSyncMeta;
   worker?: DeskWorkerStatus;
+  health?: DeskSystemHealth;
   github_issues: DeskGhIssue[];
   cf_tickets: DeskCfTicket[];
 }

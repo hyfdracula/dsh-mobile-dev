@@ -12,6 +12,8 @@ import {
   DeskCfTicket,
   DeskCreateImgPayload,
   DeskGhIssue,
+  DeskHealthCheck,
+  DeskSystemHealth,
   DeskWorkerActiveJob,
   DeskWorkerStatus,
   deskAccentColor,
@@ -79,6 +81,7 @@ export struct DeskTabPage {
   @State private issues: DeskGhIssue[] = [];
   @State private cfTickets: DeskCfTicket[] = [];
   @State private worker: DeskWorkerStatus | null = null;
+  @State private health: DeskSystemHealth | null = null;
   @State private lastSyncAt: number = 0;
   @State private appFilter: string = 'all';
   @State private wfTab: string = 'todo'; // 'todo' | 'running' | 'accept' | 'done' | 'cf'
@@ -168,6 +171,7 @@ export struct DeskTabPage {
     this.issues = data.github_issues !== undefined ? data.github_issues : [];
     this.cfTickets = data.cf_tickets !== undefined ? data.cf_tickets : [];
     this.worker = data.worker !== undefined ? data.worker : null;
+    this.health = data.health !== undefined ? data.health : null;
     this.lastSyncAt = data.sync !== undefined ? data.sync.last_sync_at : 0;
     this.loadedOnce = true;
     this.errText = '';
@@ -296,6 +300,125 @@ export struct DeskTabPage {
       return '在线';
     }
     return '离线';
+  }
+
+  private hasHealthError(): boolean {
+    return this.health !== null && this.health.overall === 'error';
+  }
+
+  private healthHeadline(): string {
+    if (this.health === null || this.health.headline === '') {
+      return '请检查采集与同步服务';
+    }
+    return this.health.headline;
+  }
+
+  private healthOverallLabel(): string {
+    if (this.health === null) {
+      return '待加载';
+    }
+    if (this.health.overall === 'error') {
+      return '存在异常';
+    }
+    if (this.health.overall === 'warn') {
+      return '可选告警';
+    }
+    return '全链路正常';
+  }
+
+  private healthOverallInk(): string {
+    if (this.health === null) {
+      return Tokens.dim;
+    }
+    if (this.health.overall === 'error') {
+      return Tokens.err;
+    }
+    if (this.health.overall === 'warn') {
+      return Tokens.askInk;
+    }
+    return Tokens.doneInk;
+  }
+
+  private healthOverallBg(): string {
+    if (this.health === null) {
+      return Tokens.surface;
+    }
+    if (this.health.overall === 'error') {
+      return Tokens.intrBg;
+    }
+    if (this.health.overall === 'warn') {
+      return Tokens.askBg;
+    }
+    return Tokens.doneBg;
+  }
+
+  private collectorChecks(): DeskHealthCheck[] {
+    if (this.health === null || this.health.collector === undefined) {
+      return [];
+    }
+    const raw: DeskHealthCheck[] = this.health.collector.checks;
+    return raw !== undefined ? raw : [];
+  }
+
+  private healthFailedLines(): string[] {
+    const out: string[] = [];
+    if (this.health === null) {
+      return out;
+    }
+    const col = this.health.collector;
+    if (col !== undefined && col.configured && !col.online) {
+      out.push('NAS 采集心跳超时（已 ' + String(col.stale_minutes) + ' 分钟未上报）');
+    }
+    const checks: DeskHealthCheck[] = this.collectorChecks();
+    for (let i = 0; i < checks.length; i++) {
+      const c: DeskHealthCheck = checks[i];
+      if (!c.ok) {
+        const tag: string = c.optional === true ? '（可选）' : '';
+        out.push((c.label !== '' ? c.label : c.id) + tag + '：' + (c.detail !== '' ? c.detail : '检测失败'));
+      }
+    }
+    const cs = this.health.cloud_sync;
+    if (cs !== undefined && !cs.ok) {
+      if (cs.github_ok === false) {
+        out.push('GitHub 同步异常：' + (cs.github_error !== '' ? cs.github_error : '请求失败'));
+      }
+      if (cs.cf_ok === false) {
+        out.push('应用内同步异常：' + (cs.cf_error !== '' ? cs.cf_error : '请求失败'));
+      }
+      if (cs.github_ok !== false && cs.cf_ok !== false) {
+        out.push('云端同步延迟 ' + String(cs.stale_minutes) + ' 分钟');
+      }
+    }
+    const wk = this.health.worker;
+    if (wk !== undefined && wk.stuck_issues !== undefined && wk.stuck_issues.length > 0) {
+      const nums: string[] = [];
+      for (let i = 0; i < wk.stuck_issues.length; i++) {
+        nums.push('#' + String(wk.stuck_issues[i]));
+      }
+      out.push('AGY 修单超时卡住：' + nums.join(', '));
+    }
+    return out;
+  }
+
+  private healthChipInk(c: DeskHealthCheck): string {
+    if (c.ok) {
+      return Tokens.doneInk;
+    }
+    return c.optional === true ? Tokens.askInk : Tokens.err;
+  }
+
+  private healthChipBg(c: DeskHealthCheck): string {
+    if (c.ok) {
+      return Tokens.doneBg;
+    }
+    return c.optional === true ? Tokens.askBg : Tokens.intrBg;
+  }
+
+  private healthNasTimeText(): string {
+    if (this.health === null || this.health.collector === undefined || this.health.collector.received_at <= 0) {
+      return '尚未上报';
+    }
+    return deskRelTime(this.health.collector.received_at) + '前（' + deskFullTime(this.health.collector.received_at) + '）';
   }
 
   private cycleAppFilter(): void {
@@ -1168,6 +1291,107 @@ export struct DeskTabPage {
             .fontColor(Tokens.fg)
             .width('100%')
 
+          // Full-Chain Health Lightboard Card
+          Column({ space: 8 }) {
+            Row() {
+              Text('全链路自检灯板')
+                .fontSize(Tokens.fsBody)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+              Blank()
+              Text(this.healthOverallLabel())
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.healthOverallInk())
+                .backgroundColor(this.healthOverallBg())
+                .borderRadius(Tokens.rPill)
+                .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+            }
+            .width('100%')
+
+            Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+              if (this.collectorChecks().length > 0) {
+                ForEach(this.collectorChecks(), (chk: DeskHealthCheck) => {
+                  Row({ space: 5 }) {
+                    Row()
+                      .width(6)
+                      .height(6)
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(this.healthChipInk(chk))
+                    Text(chk.label !== '' ? chk.label : chk.id)
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.healthChipInk(chk))
+                  }
+                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .margin({ right: 6, bottom: 6 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.healthChipBg(chk))
+                }, (chk: DeskHealthCheck) => chk.id + ':' + (chk.ok ? '1' : '0'))
+              } else {
+                Row({ space: 5 }) {
+                  Row()
+                    .width(6)
+                    .height(6)
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.dim2)
+                  Text('NAS 待首次自检上报')
+                    .fontSize(11)
+                    .fontColor(Tokens.dim)
+                }
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                .margin({ right: 6, bottom: 6 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.surface)
+              }
+
+              Row({ space: 5 }) {
+                Row()
+                  .width(6)
+                  .height(6)
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.health !== null && this.health.cloud_sync !== undefined && !this.health.cloud_sync.ok
+                    ? Tokens.err : Tokens.doneInk)
+                Text('云端同步')
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.health !== null && this.health.cloud_sync !== undefined && !this.health.cloud_sync.ok
+                    ? Tokens.err : Tokens.doneInk)
+              }
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .margin({ right: 6, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.health !== null && this.health.cloud_sync !== undefined && !this.health.cloud_sync.ok
+                ? Tokens.intrBg : Tokens.doneBg)
+            }
+            .width('100%')
+
+            if (this.healthFailedLines().length > 0) {
+              Column({ space: 4 }) {
+                ForEach(this.healthFailedLines(), (line: string, idx: number) => {
+                  Text(line)
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.err)
+                    .width('100%')
+                    .lineHeight(17)
+                }, (line: string, idx: number) => String(idx) + ':' + line)
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+            }
+
+            Text('NAS 上报：' + this.healthNasTimeText() + ' · 云端同步：' +
+              (this.lastSyncAt > 0 ? deskFullTime(this.lastSyncAt) : '尚未同步'))
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.dim2)
+              .width('100%')
+          }
+          .width('100%')
+          .padding(14)
+          .borderRadius(Tokens.rInput)
+          .backgroundColor(this.hasHealthError() ? Tokens.intrBg : Tokens.surface2)
+          .border(this.hasHealthError() ? { width: 0.8, color: Tokens.err } : { width: 0 })
+
           // Live Worker Status Card
           Column({ space: 6 }) {
             Row() {
@@ -1189,14 +1413,9 @@ export struct DeskTabPage {
             Text(this.worker !== null && this.worker.online
               ? '模型：' + (this.worker.model !== '' ? this.worker.model : '默认') +
                 ' · 活跃 ' + String(this.worker.active_jobs.length) + ' 单 · 上次心跳 ' + deskRelTime(this.worker.received_at)
-              : '电脑运行 agy_worker 后每 12 秒自动上报心跳')
+              : '电脑关机离线属正常状态，开机运行 agy_worker 自动连接')
               .fontSize(Tokens.fsCaption)
               .fontColor(Tokens.dim)
-              .width('100%')
-
-            Text('云端最近同步：' + (this.lastSyncAt > 0 ? deskFullTime(this.lastSyncAt) : '尚未同步'))
-              .fontSize(Tokens.fsCaption)
-              .fontColor(Tokens.dim2)
               .width('100%')
           }
           .width('100%')
@@ -1343,6 +1562,45 @@ export struct DeskTabPage {
           .constraintSize({ maxWidth: this.panelMaxWidth() + 32 })
           .padding({ left: 16, right: 16, bottom: 8 })
           .alignItems(VerticalAlign.Center)
+        }
+
+        // System Health Fault Banner (ONLY shown when overall === 'error')
+        if (this.hasHealthError()) {
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.exclamationmark_circle_fill'))
+              .fontSize(15)
+              .fontColor([Tokens.err])
+            Column({ space: 2 }) {
+              Text('链路异常：' + this.healthHeadline())
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.err)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text('点击查看全链路自检灯板与排查详情')
+                .fontSize(Tokens.fsCaption)
+                .fontColor(Tokens.dim)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(13)
+              .fontColor([Tokens.err])
+          }
+          .width('calc(100% - 32vp)')
+          .constraintSize({ maxWidth: this.panelMaxWidth() })
+          .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+          .margin({ bottom: 8 })
+          .borderRadius(Tokens.rInput)
+          .backgroundColor(Tokens.intrBg)
+          .border({ width: 0.8, color: Tokens.err })
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            this.openTabSheet('more');
+          })
         }
 
         // Live Worker Active Running Banner
