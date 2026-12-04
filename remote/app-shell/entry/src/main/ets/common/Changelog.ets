@@ -41,6 +41,17 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.4.8',
+    date: '2026-12-04',
+    channel: 'dev',
+    summary: '完善新手电脑端安装兜底与加速指引：解决 Windows/macOS 提示找不到 dsh 命令与国内下载慢痛点',
+    items: [
+      '首次配对「电脑端准备」主命令升级为 dsh plugin --profile desktop add dsh-mobile-connect@latest（安装与覆盖更新通用），Windows 终端指引切换为 PowerShell / DSH 内置终端',
+      '新增「兜底与加速命令」独立半模态卡片：提供 Windows 3 级自动寻址（进程 / 默认目录 / 卸载注册表，兼容 PowerShell 5.1/7）一键安装与国内镜像安装、永久修复用户 PATH、macOS 自动寻址安装及国内镜像加速复制',
+      '桌面端网关自更新服务（self-update.ts）在系统 PATH 缺失 dsh 时自动生成带绝对路径的手动兜底命令，避免复制后仍报找不到命令'
+    ]
+  },
+  {
     version: 'v3.4.7',
     date: '2026-12-04',
     channel: 'dev',

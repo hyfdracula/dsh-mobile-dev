@@ -252,6 +252,38 @@ function parseDshCmdWrapper(cmdFile: string): ResolvedDshCli | null {
   return null
 }
 
+function isDshOnPath(): boolean {
+  const isWin = process.platform === 'win32'
+  const pathEnv = process.env.PATH || process.env.Path || ''
+  for (const dir of pathEnv.split(delimiter)) {
+    if (!dir) continue
+    if (isWin) {
+      if (existsSync(join(dir, 'dsh.cmd')) || existsSync(join(dir, 'dsh.exe'))) return true
+    } else if (existsSync(join(dir, 'dsh'))) {
+      return true
+    }
+  }
+  return false
+}
+
+function buildManualUpdateCommand(profile: string, targetSpec: string): string {
+  const safeProfile = profile || 'desktop'
+  if (isDshOnPath()) {
+    return `dsh plugin --profile ${safeProfile} add ${targetSpec}`
+  }
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
+  const isWin = process.platform === 'win32'
+  if (typeof resourcesPath === 'string' && resourcesPath.length > 0) {
+    const cliFile = join(resourcesPath, 'runtime', 'cli', 'bin', isWin ? 'dsh.cmd' : 'dsh')
+    if (existsSync(cliFile)) {
+      return isWin
+        ? `& "${cliFile}" plugin --profile ${safeProfile} add ${targetSpec}`
+        : `"${cliFile}" plugin --profile ${safeProfile} add ${targetSpec}`
+    }
+  }
+  return `dsh plugin --profile ${safeProfile} add ${targetSpec}`
+}
+
 function resolveDshCli(): ResolvedDshCli | null {
   const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
   if (typeof resourcesPath === 'string' && resourcesPath.length > 0 && existsSync(process.execPath)) {
@@ -534,7 +566,7 @@ export class PluginSelfUpdater {
     }
 
     const manualSpec = candidate ? candidate.targetSpec : `${PKG_PUBLIC}@latest`
-    const manualCommand = `dsh plugin --profile ${info.profile || 'desktop'} add ${manualSpec}`
+    const manualCommand = buildManualUpdateCommand(info.profile || 'desktop', manualSpec)
 
     return {
       currentVersion: VERSION,

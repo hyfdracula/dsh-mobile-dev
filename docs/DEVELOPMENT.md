@@ -256,7 +256,7 @@
     - **现象**：在聊天页点击输入框导入的待发图片进入全屏预览后，侧滑或按系统返回键不但关不掉图片，反而把底层 `ChatPage` 弹出退回会话列表；另长截图全屏预览时与状态栏时钟重叠、单张待发缩略图在横向 `Scroll` 中默认水平居中、无摄像头设备上点击拍照可能收到 `cameraPicker.pick` 返回 `undefined` 报错。
     - **根因与解法**：在 HarmonyOS ArkUI `Navigation` 体系中，栈顶活跃 `HdsNavDestination.onBackPressed()` 的触发优先级高于根页面 `@Entry Index.onBackPress()`；此前仅在 `Index.onBackPress()` 中拦截了 `this.bigImg !== ''`，`ChatPage.onBackPressed()` 未作检查而直接执行 `this.stack.pop()`。现已在 `ChatPage.ets`、`Index.ets`（`rd`）、`SettingsPage.ets` 与 `FeedbackPage.ets` 全部 `HdsNavDestination.onBackPressed()` 首位优先拦截 `bigImg`（`ChatPage.aboutToDisappear()` 增补清理兜底）；`openBigImg()` 预览前自动收起软键盘；`Index.ets` 大图浮层补齐 `.height('100%')`、`.padding({ top: this.topInset, bottom: this.bottomInset })` 安全区留白、`.zIndex(999)`、显式右上角关闭圆钮（`big_img_close`）与垂直下滑关闭手势；`PendingImages.ets` 横向 `Scroll()` 补齐 `.align(Alignment.Start)` 左对齐；`ChatHelpers.ets` `captureCameraParts()` 增补 `res === undefined || res === null` 判空保护。
 
-### 5.2 Windows 电脑端网关与多引擎三十五大深坑
+### 5.2 Windows 电脑端网关与多引擎三十六大深坑
 
 1. **Windows CLI 子进程派生与进程树清理坑**
    - Windows 下 npm 全局命令多为 `.cmd` / `.ps1` 批处理包装，直接 `child_process.spawn('claude', ...)` 会报 `ENOENT` 或 `EINVAL`；所有外部 CLI 必须经 `gateway/src/backends/process-util.ts` 的 `resolveCliCommand` 解析真实入口并经 `spawnCli` 启动，中断或超时回收必须调用 `killProcessTree`（`taskkill /T /F`）清理整棵子进程树。
@@ -411,6 +411,10 @@
       5. `session/create` 返回的会话 ID 位于 `result.session.sessionId`，`session/fork` 返回 `result.forkedSessionId`，`turn.failed` 的 `payload.error` 为嵌套对象 `{ code, message, detail, attribution }` 而非字符串；
       6. `~/.zcode/cli/config.json` 的 Hooks 结构与 Claude/Codex 不同，必须嵌套在 `hooks: { enabled: true, events: { SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure, Stop } }` 下且每条命令使用 `timeoutMs`。
     - **解法**：新增 `gateway/src/backends/zcode-store.ts`（跨平台运行时发现、v2 提供商安全解析与只读双 SQLite `db.sqlite` + `tasks-index.sqlite` 历史/上下文/统计回读）、`gateway/src/backends/zcode-backend.ts`（常驻 `app-server --surface desktop` 守护与全部反向回调即时应答，含 `session/requestRuntimePreferences`、`interaction/requestProviderRuntimeHeaders`、`interaction/requestOfficialMcpAuthHeaders` 及权限/提问卡片），并在 `bridge/plugin-manager.ts` 新增 `mergeZCodeHooksBlock` 无损合并 ZCode 配套 Hook。
+
+36. **Windows 首次安装插件提示找不到 `dsh` 命令坑（`v3.4.8`）**
+    - **现象**：部分 Windows 用户安装 DSH 桌面端后，系统 `PATH` 未包含 `<DSH安装目录>\resources\runtime\cli\bin`（或终端未重启刷新环境变量、管理员与普通用户环境变量上下文不一致），直接运行 `dsh plugin --profile desktop add dsh-mobile-connect` 会报 `无法将“dsh”项识别为 cmdlet、函数、脚本文件或可运行程序的名称`。
+    - **根因与解法**：① 鸿蒙端 `PairPage.ets` 将第 1 步主命令升级为 `dsh plugin --profile desktop add dsh-mobile-connect@latest`，Windows 终端指引切换为 PowerShell / DSH 内置终端，并在独立 `0x0` 锚点挂载「安装命令兜底与加速」半模态（`installHelpSheet`）：提供严格兼容 Windows PowerShell 5.1/7 的 3 级自动寻址命令（运行中 `DeepSeek Harness` 进程 -> `%LOCALAPPDATA%\Programs` / `%ProgramFiles%` -> 卸载注册表 `InstallLocation`/`DisplayIcon`，支持官方源与 `npmmirror` 国内镜像）、幂等去重修复用户 `PATH` 命令、macOS 自动寻址命令及镜像加速命令；② 桌面端网关 `self-update.ts` 在生成 `manualCommand` 时检测 `dsh` 是否在 `PATH` 中，缺失时自动输出带绝对路径的 `& "<dsh.cmd>" plugin ...`（macOS/Linux 输出 `"<dsh>" plugin ...`），避免手动兜底命令同样报找不到 `dsh`。
 
 ---
 
