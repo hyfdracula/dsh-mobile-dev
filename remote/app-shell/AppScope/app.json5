@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.agent.mobile",
     "vendor": "agentmobile",
-    "versionCode": 3004006,
-    "versionName": "3.4.6",
+    "versionCode": 3004007,
+    "versionName": "3.4.7",
     "icon": "$media:layered_image_dark",
     "label": "$string:app_name",
     "alternateIcons": [

@@ -41,6 +41,18 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.4.7',
+    date: '2026-12-04',
+    channel: 'dev',
+    summary: '原生适配 ZCode 引擎：接入 ZCode Protocol、双 SQLite 历史回溯、模型与思考档位切换及增强桥接 Hook',
+    items: [
+      '网关新增原生 ZCode 引擎驱动（zcode-backend.ts + zcode-store.ts），直连 ZCode Protocol（app-server --surface desktop），支持流式输出、思考链与工具轨迹、/plan 与 /compact 指令、会话分支（Fork）、多模态图片附件与双向权限/问答交互',
+      '支持直接只读解析 ZCode 双 SQLite 数据库（db.sqlite 与 tasks-index.sqlite）及 v2 提供商配置，自动呈现历史会话、Token 与上下文窗口占用、以及 GLM-5.3 / GLM-5.3-Flash / GLM-5-Turbo 模型与思考深度档位',
+      '配套插件管理新增 ZCode 增强桥接 Hook（~/.zcode/cli/config.json 无损合并 hooks.events），支持 ZCode 桌面端运行期间的实时进度、审批与完成推送',
+      '鸿蒙客户端引擎配置页、能力元数据与提示文案全面接入 ZCode，开箱即用'
+    ]
+  },
+  {
     version: 'v3.4.6',
     date: '2026-12-04',
     channel: 'dev',
