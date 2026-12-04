@@ -41,6 +41,18 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.5.0',
+    date: '2026-12-04',
+    channel: 'release',
+    summary: 'v3.4 -> v3.5 正式版汇总：原生适配 ZCode 引擎、桌面端插件一键在线自更新、Windows/macOS 安装兜底与镜像加速，以及开发者工单台全链路升级',
+    items: [
+      '原生适配 ZCode 智能体引擎：直连官方 ZCode Protocol（app-server --surface desktop），支持只读双 SQLite 历史回溯、GLM-5.3 / GLM-5.3-Flash / GLM-5-Turbo 模型与思考深度档位切换、/plan 与 /compact 指令、会话分支（Fork）、多模态图片附件、双向权限/提问交互及「ZCode 增强桥接 Hook」一键安装',
+      '桌面端 DSH 控制面板新增插件一键检查与在线自更新：支持正式版 / 开发版通道切换、国内镜像重试与无 PATH 绝对路径兜底命令，并彻底修复从 3.2.0 升级后的包名与界面依赖兼容问题（#31）',
+      '首次配对「电脑端准备」全面加固：主命令升级为安装与覆盖更新通用指令，新增「兜底与加速命令」独立半模态卡片，提供 Windows 3 级自动寻址安装（进程 / 默认目录 / 卸载注册表）、一键修复用户 PATH、macOS 自动寻址安装与国内镜像加速',
+      '开发者原生工单台旗舰进化（默认隐藏，开发者按需解锁）：落地四阶段真机验收闭环、阔折叠横屏真双栏对照、全链路健康自检灯板、本机 AGY Worker 实时心跳与远程中止、0ms 预取秒开、视频预览、悬浮新建与 QQ 群精简更新播报'
+    ]
+  },
+  {
     version: 'v3.4.8',
     date: '2026-12-04',
     channel: 'dev',
