@@ -255,7 +255,7 @@
     - **现象**：在聊天页点击输入框导入的待发图片进入全屏预览后，侧滑或按系统返回键不但关不掉图片，反而把底层 `ChatPage` 弹出退回会话列表；另长截图全屏预览时与状态栏时钟重叠、单张待发缩略图在横向 `Scroll` 中默认水平居中、无摄像头设备上点击拍照可能收到 `cameraPicker.pick` 返回 `undefined` 报错。
     - **根因与解法**：在 HarmonyOS ArkUI `Navigation` 体系中，栈顶活跃 `HdsNavDestination.onBackPressed()` 的触发优先级高于根页面 `@Entry Index.onBackPress()`；此前仅在 `Index.onBackPress()` 中拦截了 `this.bigImg !== ''`，`ChatPage.onBackPressed()` 未作检查而直接执行 `this.stack.pop()`。现已在 `ChatPage.ets`、`Index.ets`（`rd`）、`SettingsPage.ets` 与 `FeedbackPage.ets` 全部 `HdsNavDestination.onBackPressed()` 首位优先拦截 `bigImg`（`ChatPage.aboutToDisappear()` 增补清理兜底）；`openBigImg()` 预览前自动收起软键盘；`Index.ets` 大图浮层补齐 `.height('100%')`、`.padding({ top: this.topInset, bottom: this.bottomInset })` 安全区留白、`.zIndex(999)`、显式右上角关闭圆钮（`big_img_close`）与垂直下滑关闭手势；`PendingImages.ets` 横向 `Scroll()` 补齐 `.align(Alignment.Start)` 左对齐；`ChatHelpers.ets` `captureCameraParts()` 增补 `res === undefined || res === null` 判空保护。
 
-### 5.2 Windows 电脑端网关与多引擎三十大深坑
+### 5.2 Windows 电脑端网关与多引擎三十一大深坑
 
 1. **Windows CLI 子进程派生与进程树清理坑**
    - Windows 下 npm 全局命令多为 `.cmd` / `.ps1` 批处理包装，直接 `child_process.spawn('claude', ...)` 会报 `ENOENT` 或 `EINVAL`；所有外部 CLI 必须经 `gateway/src/backends/process-util.ts` 的 `resolveCliCommand` 解析真实入口并经 `spawnCli` 启动，中断或超时回收必须调用 `killProcessTree`（`taskkill /T /F`）清理整棵子进程树。
@@ -387,8 +387,19 @@
     - **现象**：Antigravity 桌面直连会话任务早已完成（输入框显示发送箭头、已出最终回复），但最终回复下方仍永久挂着一条空的助手思考气泡（`思考过程 · 12 字 · 正在桌面端处理你的消息…`），即使多次退出重进聊天仍无法消除。
     - **根因与解法**：双端叠加缺陷——① 网关 `antigravity-backend.ts` 在手机发消息等待落盘期间人为在末尾合成了一条虚假助手气泡（`thinking: '正在桌面端处理你的消息…'`）将 `seq` 临时抬高 1 位（且 `phoneTurnBuffer` 仅在 `!running` 时才整体清空，运行中已落盘条目易滑出窗口再次复活）；② 客户端 `ChatHelpers.ets` `mergeMessageList()` 与 `ChatPage.ets` `load()`/`refreshSoft()`/`pollOnce()`/SSE 更新只做按 `seq` 覆盖与追加、从不截断超出服务端权威尾号的超尾残留，导致本地持有 >60 条缓存时即便重新拉取 `limit=60`，`seq = N+1` 的占位气泡仍被保留并反复写回 `ChatCache`，且 `pollOnce(?since=N)` 永远收到空数组。现彻底根治：① `antigravity-backend.ts` 移除虚假桌面占位助手气泡（`running=true` 且尾条为 user 时客户端原生 `TypingBubble` 已自动展示），`antigravity-backend.ts` 与 `openclaw-backend.ts` 对 `phoneTurnBuffer` 改为每次读取即时淘汰已匹配（剥离图片尾标比对）、已被更晚落盘回合超越或超时的条目；② `routes/backends.ts` 与 `routes/sessions.ts` 在所有 `/messages` 与 SSE `event: update` 中统一回传权威 `lastSeq`（精准区分 DSH 非连续 `seq` 与外部引擎连续 `seq`）；③ 客户端 `ChatHelpers.ets` 与 `ChatPage.ets` 新增 `trimMessagesAfterSeq()` 与 `stripStaleDesktopPlaceholders()`，在冷启读缓存、`load()`、`refreshSoft()`、`pollOnce()` 与 SSE 全链路按权威 `lastSeq` 裁剪超尾残留并清理非运行态占位气泡，已污染的本地会话首次进入即可原地自愈。
 
-31. **开发者工单台全链路自检灯板与零误报故障横幅（`v3.4.2`）**
+31. **DSH 桌面控制面板在线自更新：`connection.fetch` 同路径重复注册与 `dsh.cmd` Electron 启动参数坑（`v3.4.4`）**
+    - **现象**：① 在 `panel.ts` 中对同一 `path` 分别注册 `GET` 与 `POST` 两条路由时，DSH 宿主日志报错 `exact Fetch route "/api/dsh-mobile/panel/self-update" is already registered`，导致第二条 POST 路由静默失效；② `dsh.cmd` 并非普通 npm Node shim，其内部通过 `ELECTRON_RUN_AS_NODE=1` 拉起 `"DeepSeek Harness.exe" --expose-internals <app.asar>/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js`，若走会剥离 `ELECTRON_RUN_AS_NODE` 的 `spawnCli` 将无法执行。
+    - **根因与解法**：① DSH `connection.fetch.register()` 按精确路径去重，读/写路由必须拆成独立路径（`GET /api/dsh-mobile/panel/self-update` 检查、`POST /api/dsh-mobile/panel/self-update/run` 执行更新）；② 新增 `gateway/src/self-update.ts`（`PluginSelfUpdater`），优先直接调用宿主 `process.execPath` + `--expose-internals <resourcesPath>/app.asar/.../cli.js` 并显式保留 `ELECTRON_RUN_AS_NODE=1`（`shell: false`、`windowsHide: true`），并行探测 npmmirror / npm / GitHub Releases（支持正式版 `stable` 与开发版 `dev` 切换，回退镜像通过 `--registry=https://registry.npmmirror.com` 参数传入），对白名单版本号与配置集名做正则校验，并对本地开发软链（`link:` / `file:` / 非 `.pnpm` Junction）强制只读保护防止误覆盖源码。
+
+32. **开发者工单台全链路自检灯板与零误报故障横幅（`v3.4.2`）**
     - **约定**：云端工单台 `/api/bootstrap` 同步返回 `health: DeskSystemHealth`（由 NAS `feedback_cli.py doctor` / `pull` 心跳、云端 5 分钟同步状态与本机 AGY Worker 卡单检测联合计算）。客户端 `DeskModels.ets` 与 `DeskTabPage.ets` 仅在 `health.overall === 'error'` 时在列表顶部亮起红色故障横幅（电脑正常关机导致 Worker 离线绝不报红），点击直达「更多」底部面板内的绿色/红色全链路自检灯板，展示各通道细项、具体报错与 NAS/云端最近上报时间。
+
+33. **阔折叠双端工单台统一与 QQ 群精简更新播报（`v3.4.3`）**
+    - **架构与交互**：`DeskDetailPage.ets` 拆分为可内嵌复用的 `DeskDetailView`（按 `detailKey` 响应切换）与薄路由包装 `DeskDetailPage`。`DeskTabPage.ets` 按 `winWidthVp >= 600` 在阔折叠横屏/展开态或平板上自动切换为左侧列表（`38%`, `276~360vp`）+ 右侧内嵌 `DeskDetailView` 真双栏主从布局（内嵌态底部拇指栏自动预留底部浮胶囊避让高度 `Math.max(82, bottomInset + 76)` 并提供收起/展开左栏按钮），与 Web 端 `desk.juo.de5.net` 保持 100% 统一；同步接入云端 `/api/qq/announce` 与 `/api/github/issues/:num/accept` 联动的 QQ 群简化版更新播报，自动去除 AGY 技术报告中的文件名/Token/日志并清理 `file:///` 死链。
+
+34. **网关插件 `cordis.patch.yml` / `lib/client.js` 包名错位与缺失 `dsh-client-ui-slots` 导致升级后无法启用坑（#31 / `v3.4.6`）**
+    - **现象**：用户从 `3.2.0` 升级至 `3.4.4`/`3.4.5` 后 DSH 启用失败，报错 `ERR_MODULE_NOT_FOUND: Cannot find package 'agent-mobile-gateway'`。
+    - **根因与解法**：① `gateway/cordis.patch.yml` 残留旧内部名 `id: mobile` 与 `name: 'agent-mobile-gateway'`，同步发布至 `dsh-mobile-connect` 时覆盖了 `3.2.0`~`3.4.0` 使用的 `id: mobile-connect` + `name: 'dsh-mobile-connect'`；② `gateway/tsdown.config.ts` 硬编码 `PLUGIN_ID = 'agent-mobile-gateway'`，致使 `lib/client.js` 首行向 `window.__ModuleLoader__.load` 注册错位 ID；③ `gateway/package.json` 的 `dsh.client.inject` 漏声明 `@deepseek-ai/dsh-client-ui-slots`（而 `src/client/index.ts` 显式调用 `ctx.slots.inject(...)`）。现已将 `gateway/package.json` 包名统一为 `dsh-mobile-connect` 并补齐 `@deepseek-ai/dsh-client-ui-slots`，`gateway/cordis.patch.yml` 恢复 `id: mobile-connect` 与 `name: 'dsh-mobile-connect'`（兼容 `3.2.0` 原配置平滑升级），`gateway/tsdown.config.ts` 改为直读 `package.json` 的 `name`，`routes/host-extras.ts` 扩展 `isSelfMobilePlugin` 保护 `dsh-mobile-connect`/`mobile-connect`，并在 `scripts/push-dev.ps1` 与 `agy_worker/release_manager.py` 增加发版前置一致性校验。
 
 ---
 

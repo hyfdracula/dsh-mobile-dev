@@ -41,6 +41,17 @@ export function filterChangelogEntries(includeDev: boolean): ChangelogEntry[] {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: 'v3.4.6',
+    date: '2026-12-04',
+    channel: 'dev',
+    summary: '修复桌面端网关插件升级无法启动问题、新增桌面面板一键自更新并优化聊天与反馈细节',
+    items: [
+      '修复桌面端插件 dsh-mobile-connect 从 3.2.0 升级后因配置名称与界面依赖错位导致无法启用的问题（#31）',
+      '桌面端控制面板新增插件一键检查更新与在线升级能力，支持正式版与开发版通道切换',
+      '优化聊天图片预览返回手势、待发图片栏左对齐以及相机取消时的空值兜底处理'
+    ]
+  },
+  {
     version: 'v3.4.3',
     date: '2026-12-03',
     channel: 'dev',
